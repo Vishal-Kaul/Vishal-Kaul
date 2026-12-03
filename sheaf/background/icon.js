@@ -1,5 +1,6 @@
 const sizes = [16, 32, 48, 128];
-const paths = (kind) => Object.fromEntries(sizes.map((s) => [s, `assets/icons/${kind}-${s}.png`]));
+// Leading slash: the worker lives in /background/, and a relative path fails to fetch.
+export const paths = (kind) => Object.fromEntries(sizes.map((s) => [s, `/assets/icons/${kind}-${s}.png`]));
 
 const DONE_MS = 2000;
 const ERROR_MS = 1500;
@@ -13,60 +14,68 @@ export function setResolver(fn) {
 }
 
 async function activeTabId() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  return tab?.id;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return tab?.id;
+  } catch {
+    return undefined;
+  }
 }
+
+// Every icon and badge call stands alone: one failing (tab closed meanwhile,
+// icon file unreadable) must not stop the others.
+async function quiet(call) {
+  try {
+    await call();
+  } catch {
+    // ignore
+  }
+}
+const target = (tabId) => (tabId == null ? {} : { tabId });
+const setIcon = (tabId, kind) => quiet(() => chrome.action.setIcon({ ...target(tabId), path: paths(kind) }));
+const setBadge = (tabId, text, color) =>
+  Promise.all([
+    color ? quiet(() => chrome.action.setBadgeBackgroundColor({ ...target(tabId), color })) : null,
+    quiet(() => chrome.action.setBadgeText({ ...target(tabId), text })),
+  ]);
 
 export const badgeText = (visits) => (visits > 99 ? "99+" : String(visits));
 
 export async function showFor(tabId, record) {
   if (tabId == null || tabId === doneTab) return;
-  try {
-    if (record) {
-      await chrome.action.setIcon({ tabId, path: paths("saved") });
-      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#1C1B18" });
-      await chrome.action.setBadgeText({ tabId, text: badgeText(record.visits) });
-    } else {
-      await chrome.action.setIcon({ tabId, path: paths("idle") });
-      await chrome.action.setBadgeText({ tabId, text: "" });
-    }
-  } catch {
-    // tab closed meanwhile
+  if (record) {
+    await Promise.all([setIcon(tabId, "saved"), setBadge(tabId, badgeText(record.visits), "#1C1B18")]);
+  } else {
+    await Promise.all([setIcon(tabId, "idle"), setBadge(tabId, "")]);
   }
+}
+
+async function showCurrent() {
+  const now = await activeTabId();
+  if (now != null) await showFor(now, await resolver(now).catch(() => null));
+  return now;
 }
 
 export async function flashDone() {
   const tabId = await activeTabId();
   clearTimeout(doneTimer);
   doneTab = tabId ?? null;
-  try {
-    await chrome.action.setIcon({ ...(tabId == null ? {} : { tabId }), path: paths("done") });
-  } catch {}
+  await setIcon(tabId, "done");
   doneTimer = setTimeout(async () => {
     doneTab = null;
-    try {
-      if (tabId == null) await chrome.action.setIcon({ path: paths("idle") });
-    } catch {}
-    const now = await activeTabId();
-    if (now != null) await showFor(now, await resolver(now));
+    if (tabId == null) await setIcon(null, "idle");
+    await showCurrent();
   }, DONE_MS);
 }
 
 export async function flashError() {
   const tabId = await activeTabId();
   clearTimeout(errorTimer);
-  const target = tabId == null ? {} : { tabId };
-  try {
-    await chrome.action.setBadgeBackgroundColor({ ...target, color: "#A8321D" });
-    await chrome.action.setBadgeText({ ...target, text: "✕" });
-  } catch {}
+  await setBadge(tabId, "✕", "#A8321D");
   errorTimer = setTimeout(async () => {
-    const now = await activeTabId();
-    if (now != null) await showFor(now, await resolver(now));
-    else {
-      try {
-        await chrome.action.setBadgeText({ text: "" });
-      } catch {}
-    }
+    if (tabId == null) await setBadge(null, "");
+    const now = await showCurrent();
+    // The mark was put on `tabId`; clear it there even if another tab is active now.
+    if (tabId != null && now !== tabId && tabId !== doneTab) await showFor(tabId, await resolver(tabId).catch(() => null));
   }, ERROR_MS);
 }

@@ -4,6 +4,7 @@ import { onTabUrl, onTabRemoved, seedState } from "../lib/visits.js";
 import { newRecord } from "../lib/records.js";
 import { normalizeUrl } from "../lib/url-key.js";
 import { readPage } from "../content/read-page.js";
+import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
 import { refineWithAi } from "./ai-bridge.js";
 import { runBackup, ensureAlarm, BACKUP_ALARM } from "./backup.js";
@@ -31,36 +32,43 @@ async function activeTab() {
   return tab || null;
 }
 
-async function signalsFor(tab) {
-  try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPage });
+function readSignals(tab) {
+  return readWithTimeout(async () => {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: readPage,
+      injectImmediately: true, // do not wait for a slow page to finish loading
+    });
     return res?.result ?? null;
-  } catch {
-    return null;
-  }
+  });
 }
 
 // `override` is a test-only seam: headless Playwright cannot press the extension
 // shortcut, so activeTab is never granted and executeScript is refused. The real
 // command path always calls saveActive() with no argument.
+//   override.signals: use these instead of reading the page
+//   override.tabId:   save this tab instead of the active one
 async function saveActive(override) {
-  const tab = await activeTab();
-  if (!tab) return { status: "unsaveable" };
-  const signals = override && "signals" in override ? override.signals : await signalsFor(tab);
+  const tab = override?.tabId != null ? await chrome.tabs.get(override.tabId).catch(() => null) : await activeTab();
+  if (!tab) {
+    icon.flashError();
+    return { status: "unsaveable" };
+  }
+  const read = override && "signals" in override ? override.signals : await readSignals(tab);
+  const signals = signalsFor(tab, read);
   const url = signals?.url || tab.url || "";
   const result = await serial(() => savePage(store, { url, signals }, Date.now()));
-  if (result.status === "saved") refineWithAi(result.record.key, signals, { store, serial });
-  if (result.status === "saved" || result.status === "exists") {
-    try {
-      await chrome.tabs.remove(tab.id);
-    } catch {
-      // tab already gone
-    }
-    icon.flashDone();
-  } else {
+  if (result.status !== "saved" && result.status !== "exists") {
     icon.flashError();
+    return { status: result.status };
   }
-  return { status: result.status };
+  if (result.status === "saved") refineWithAi(result.record.key, signals, { store, serial });
+  // The tab may have moved on while the page was being read: re-read it and
+  // close it only if it still shows the page that is now in the library.
+  const closed = await closeSavedTab(chrome.tabs, tab.id, result.record.key);
+  if (closed === "moved") refreshIcon(tab.id);
+  else icon.flashDone();
+  return { status: result.status, tab: closed };
 }
 
 async function recordForTab(tabId) {
@@ -100,7 +108,11 @@ function countVisit(tabId, url) {
 }
 
 chrome.commands.onCommand.addListener((command) => {
-  if (command === "save-and-close") saveActive();
+  if (command !== "save-and-close") return;
+  saveActive().catch((e) => {
+    console.error(e);
+    icon.flashError();
+  });
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -167,4 +179,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // Test hook only; reachable solely from the extension's own worker context.
-self.__sheaf = { saveActive, store, newRecord };
+self.__sheaf = { saveActive, store, newRecord, icon };

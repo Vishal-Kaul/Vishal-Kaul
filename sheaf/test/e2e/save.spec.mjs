@@ -69,3 +69,139 @@ test("visits are counted across same-tab navigation", async () => {
   await waitFor(async () => (await visits("portfolio.html")) === 3);
   assert.equal(await visits("blog.html"), 2);
 });
+
+const tabIdOf = (worker, url) =>
+  worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+const badge = (worker, tabId) => worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+const byUrl = async (worker, url) => (await allRecords(worker)).find((r) => r.url === url);
+
+test("two hash routes of one page are saved as two entries", async () => {
+  const { context, worker, serverUrl } = env;
+  const open = async (hash) => {
+    const p = await context.newPage();
+    await p.goto(`${serverUrl}/portfolio.html${hash}`);
+    await p.bringToFront();
+    return p;
+  };
+  const before = (await allRecords(worker)).length;
+  const a = await open("#/projects/alpha");
+  assert.equal((await saveWithSignals(a, worker)).status, "saved");
+  await waitFor(() => a.isClosed());
+  const b = await open("#/projects/beta");
+  assert.equal((await saveWithSignals(b, worker)).status, "saved");
+  await waitFor(() => b.isClosed());
+  assert.equal((await allRecords(worker)).length, before + 2);
+  assert.ok(await byUrl(worker, `${serverUrl}/portfolio.html#/projects/beta`));
+});
+
+test("a tab that has moved to another page is not closed", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  await page.goto(`${serverUrl}/portfolio.html#/stale`);
+  const stale = await page.evaluate(`(${readPage.toString()})()`);
+  await page.goto(`${serverUrl}/blog.html#/now-showing`);
+  await page.bringToFront();
+  // The page was read while it showed #/stale; by the time it is saved the tab shows something else.
+  const result = await worker.evaluate((s) => self.__sheaf.saveActive({ signals: s }), stale);
+  assert.equal(result.status, "saved");
+  assert.equal(result.tab, "moved");
+  await sleep(300);
+  assert.equal(page.isClosed(), false);
+  assert.ok(await byUrl(worker, `${serverUrl}/portfolio.html#/stale`));
+  assert.equal(await byUrl(worker, `${serverUrl}/blog.html#/now-showing`), undefined);
+  await page.close();
+});
+
+test("an already-saved page only closes the tab that shows it", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  await page.goto(`${serverUrl}/portfolio.html`); // saved by the first test
+  const saved = await page.evaluate(`(${readPage.toString()})()`);
+  await page.goto(`${serverUrl}/portfolio.html#/projects/gamma`);
+  await page.bringToFront();
+  const result = await worker.evaluate((s) => self.__sheaf.saveActive({ signals: s }), saved);
+  assert.equal(result.status, "exists");
+  await sleep(300);
+  assert.equal(page.isClosed(), false);
+  await page.close();
+});
+
+test("when the page cannot be read the tab title is used", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/portfolio.html#/unread`;
+  await page.goto(url);
+  await page.bringToFront();
+  // No override: executeScript is refused here (no activeTab grant), like a page that cannot be read.
+  const t0 = Date.now();
+  const result = await worker.evaluate(() => self.__sheaf.saveActive());
+  assert.equal(result.status, "saved");
+  assert.ok(Date.now() - t0 < 3000);
+  await waitFor(() => page.isClosed());
+  assert.equal((await byUrl(worker, url)).name, "Jane Doe - Designer");
+});
+
+test("a pinned tab is saved but stays open", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/blog.html#/pinned`;
+  await page.goto(url);
+  await page.bringToFront();
+  const tabId = await tabIdOf(worker, url);
+  await worker.evaluate((id) => chrome.tabs.update(id, { pinned: true }), tabId);
+  const result = await saveWithSignals(page, worker);
+  assert.equal(result.status, "saved");
+  await sleep(300);
+  assert.equal(page.isClosed(), false);
+  assert.ok(await byUrl(worker, url));
+  await page.close();
+});
+
+test("the icon files load, a saved tab shows its visit count, and the error mark clears", async () => {
+  const { context, worker, serverUrl } = env;
+  for (const kind of ["idle", "saved", "done"]) {
+    await worker.evaluate((k) => chrome.action.setIcon({ path: self.__sheaf.icon.paths(k) }), kind);
+  }
+  await worker.evaluate(() => chrome.action.setIcon({ path: self.__sheaf.icon.paths("idle") }));
+
+  const page = await context.newPage();
+  const url = `${serverUrl}/blog.html`; // saved earlier in this file
+  await page.goto(url);
+  await page.bringToFront();
+  const tabId = await tabIdOf(worker, url);
+  const visits = (await byUrl(worker, url)).visits;
+  await waitFor(async () => (await badge(worker, tabId)) === String((await byUrl(worker, url)).visits) && (await byUrl(worker, url)).visits >= visits);
+  assert.notEqual(await badge(worker, tabId), "");
+  await page.close();
+
+  const bad = await context.newPage();
+  await bad.goto("chrome://version");
+  await bad.bringToFront();
+  const badId = await tabIdOf(worker, "chrome://version/");
+  const result = await worker.evaluate(() => self.__sheaf.saveActive());
+  assert.equal(result.status, "unsaveable");
+  await waitFor(async () => (await badge(worker, badId)) === "✕");
+  await waitFor(async () => (await badge(worker, badId)) === "", 4000);
+  assert.equal(bad.isClosed(), false);
+  await bad.close();
+});
+
+test("saving the only tab in a window keeps the window open", async () => {
+  const { worker, serverUrl } = env;
+  const url = `${serverUrl}/blog.html#/only-tab`;
+  const { windowId, tabId } = await worker.evaluate(async (u) => {
+    const w = await chrome.windows.create({ url: u });
+    return { windowId: w.id, tabId: w.tabs[0].id };
+  }, url);
+  await waitFor(() => worker.evaluate(async (id) => (await chrome.tabs.get(id)).status === "complete", tabId));
+  const result = await worker.evaluate((id) => self.__sheaf.saveActive({ tabId: id }), tabId);
+  assert.equal(result.status, "saved");
+  assert.equal(result.tab, "closed");
+  const left = await waitFor(async () => {
+    const tabs = await worker.evaluate((id) => chrome.tabs.query({ windowId: id }).catch(() => null), windowId);
+    return tabs && tabs.every((t) => t.id !== tabId) ? tabs : null;
+  });
+  assert.equal(left.length, 1);
+  assert.ok(await byUrl(worker, url));
+  await worker.evaluate((id) => chrome.windows.remove(id), windowId);
+});
