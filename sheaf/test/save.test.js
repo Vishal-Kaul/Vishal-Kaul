@@ -41,3 +41,31 @@ test("null signals gives Other · Resource and displayLink name", async () => {
   assert.equal(r.record.subcategory, "Resource");
   assert.equal(r.record.name, "example.com/a");
 });
+
+test("names are capped at 200 characters", async () => {
+  const s = createStore(memoryArea());
+  const url = "https://example.com/long";
+  const r = await savePage(s, { url, signals: { ...sig(url), title: "x".repeat(500) } }, 1000);
+  assert.equal(r.record.name.length, 200);
+});
+
+test("a PDF is named from the last path segment, with or without signals", async () => {
+  const s = createStore(memoryArea());
+  const a = await savePage(s, { url: "https://example.com/files/Annual%20Report%202024.pdf", signals: null }, 1000);
+  assert.equal(a.record.name, "Annual Report 2024.pdf");
+  const url = "https://example.com/papers/attention.PDF?download=1";
+  const b = await savePage(s, { url, signals: { ...sig(url), title: "Microsoft Word - draft_final.docx" } }, 1000);
+  assert.equal(b.record.name, "attention.PDF");
+});
+
+test("two hash routes of one app are two entries", async () => {
+  const s = createStore(memoryArea());
+  const a = await savePage(s, { url: "https://app.example.com/#/projects/alpha", signals: null }, 1000);
+  const b = await savePage(s, { url: "https://app.example.com/#/projects/beta", signals: null }, 2000);
+  assert.equal(a.status, "saved");
+  assert.equal(b.status, "saved");
+  assert.equal((await s.all()).length, 2);
+  const again = await savePage(s, { url: "https://app.example.com/#/projects/beta", signals: null }, 3000);
+  assert.equal(again.status, "exists");
+  assert.equal(again.record.key, "https://app.example.com/#/projects/beta");
+});

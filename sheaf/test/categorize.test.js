@@ -76,3 +76,21 @@ test("cleanName", () => {
   assert.equal(cleanName({ title: "Hello | a.com", url: "https://www.a.com/x" }), "Hello");
   assert.equal(cleanName({ title: "Hello – Other Co", siteName: "Site", url: "https://a.com/x" }), "Hello – Other Co");
 });
+
+test("a video page never files as Blog", () => {
+  const base = {
+    url: "https://videos.example.com/watch?v=abc", title: "How to write a blog post – tutorial",
+    text: "Published 3 days ago. Subscribe. Read more posts and articles from this blog.",
+  };
+  assert.equal(categorizeByRules(base).category, "Blog"); // control: without the video signal it is a blog
+  for (const extra of [{ ogType: "video.other" }, { ogType: "video" }, { ldTypes: ["VideoObject"] }, { ldTypes: ["https://schema.org/VideoObject"] }]) {
+    const r = categorizeByRules({ ...base, ...extra });
+    assert.notEqual(r.category, "Blog", JSON.stringify(extra));
+    assert.ok(isValid(r.category, r.subcategory));
+  }
+});
+
+test("a PDF url is named from its file name", () => {
+  assert.equal(cleanName({ url: "https://a.com/docs/Design%20Spec.pdf", title: "untitled" }), "Design Spec.pdf");
+  assert.equal(cleanName({ url: "https://a.com/docs/spec.pdf/", title: "A page about a pdf" }), "A page about a pdf");
+});

@@ -139,6 +139,14 @@ export const PATH_BOOSTS = {
   inspiration: { Other: 2 }, gallery: { Other: 1.5 }, wiki: { Other: 2 },
 };
 
+// A page that declares itself a video is never a blog post, whatever its text says.
+const VIDEO_LD = new Set(["VideoObject", "Movie", "Clip", "TVEpisode", "MusicVideoObject"]);
+function isVideo(s) {
+  if (typeof s.ogType === "string" && /^video(\.|$)/i.test(s.ogType.trim())) return true;
+  const ld = Array.isArray(s.ldTypes) ? s.ldTypes : [];
+  return ld.some((t) => VIDEO_LD.has(String(t).replace(/^.*[/#]/, "")));
+}
+
 export const RSS_BOOST = { Blog: 1.5 };
 export const MIN_SCORE = 2;
 
@@ -227,6 +235,7 @@ function scoreMain(signals) {
     }
   }
   if (s.hasRss === true) addBoost(scores, RSS_BOOST);
+  if (isVideo(s)) scores.Blog = 0;
   return { scores, fields };
 }
 
@@ -266,8 +275,32 @@ export function categorizeUrlOnly(url) {
 
 // ---------------------------------------------------------------------------
 
+// "Annual Report.pdf" for a URL whose path ends in .pdf, otherwise null.
+// PDF titles are usually missing or junk, so the file name is the better name.
+export function pdfName(url) {
+  if (typeof url !== "string") return null;
+  let path;
+  try {
+    path = new URL(url.trim()).pathname;
+  } catch {
+    return null;
+  }
+  if (!/\.pdf$/i.test(path)) return null;
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  let name = last;
+  try {
+    name = decodeURIComponent(last);
+  } catch {
+    /* keep the raw segment */
+  }
+  name = name.replace(/\s+/g, " ").trim();
+  return name && !/^\.pdf$/i.test(name) ? name : null;
+}
+
 export function cleanName(signals) {
   const s = signals ?? {};
+  const pdf = pdfName(s.url);
+  if (pdf) return pdf;
   const u = parseUrl(s.url);
   const host = u ? u.host : "";
   const site = typeof s.siteName === "string" ? s.siteName.trim() : "";

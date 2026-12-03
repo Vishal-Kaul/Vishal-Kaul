@@ -1,7 +1,9 @@
 import { isSaveable, normalizeUrl, displayLink } from "./url-key.js";
 import { newRecord } from "./records.js";
-import { categorizeByRules, cleanName } from "./categorize.js";
+import { categorizeByRules, cleanName, pdfName } from "./categorize.js";
 import { DEFAULT_SUB } from "./categories.js";
+
+export const MAX_NAME = 200;
 
 export async function savePage(store, { url, signals = null }, now) {
   if (!isSaveable(url)) return { status: "unsaveable" };
@@ -13,7 +15,7 @@ export async function savePage(store, { url, signals = null }, now) {
   const record = newRecord(
     {
       url,
-      name: signals ? cleanName(signals) : displayLink(url),
+      name: (signals ? cleanName(signals) : pdfName(url) || displayLink(url)).slice(0, MAX_NAME),
       category,
       subcategory,
       categorySource: "rules",
