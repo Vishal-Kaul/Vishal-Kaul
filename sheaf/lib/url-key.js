@@ -4,7 +4,7 @@ const BLOCKED_PROTOCOLS = new Set([
 ]);
 const BLOCKED_HOSTS = ["chromewebstore.google.com"];
 const TRACKING = new Set([
-  "ref", "ref_src", "si", "gclid", "fbclid", "mc_cid", "mc_eid", "igshid", "_hsenc", "_hsmi",
+  "ref_src", "si", "gclid", "fbclid", "mc_cid", "mc_eid", "igshid", "_hsenc", "_hsmi",
 ]);
 
 function parse(url) {
@@ -42,7 +42,9 @@ export function normalizeUrl(url) {
   let path = u.pathname;
   if (path.length > 1) path = path.replace(/\/+$/, "") || "/";
   const port = u.port && u.port !== "80" && u.port !== "443" ? `:${u.port}` : "";
-  return `https://${host}${port}${path}${search ? `?${search}` : ""}`;
+  // Hash routes ("#/inbox", "#!/inbox") are different pages; plain anchors are not.
+  const hash = u.hash.startsWith("#/") || u.hash.startsWith("#!") ? u.hash : "";
+  return `https://${host}${port}${path}${search ? `?${search}` : ""}${hash}`;
 }
 
 export function displayLink(url) {
@@ -50,5 +52,5 @@ export function displayLink(url) {
   if (!n) return String(url);
   const u = new URL(n);
   const path = u.pathname === "/" ? "" : u.pathname;
-  return `${u.host}${path}${u.search}`;
+  return `${u.host}${path || (u.hash ? "/" : "")}${u.search}${u.hash}`;
 }
