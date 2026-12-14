@@ -18,7 +18,7 @@ let records = [];
 let result = null;
 let editingKey = null;
 let lastClicked = null;
-let undo = null; // { records, timer, text }
+let undo = null; // { records, timer, restoring, failed }: deletes that can still be undone
 let flash = null; // { text, timer } transient notice
 let meta = { settings: { backup: true }, lastBackupAt: null };
 let aiStatus = "unavailable"; // unavailable | downloadable | downloading | hidden
@@ -61,7 +61,10 @@ function render() {
   const notice = $("notice");
   notice.hidden = !undo && !flash;
   if (undo) {
-    notice.replaceChildren(`${undo.text} · `, el("button", { type: "button", id: "undo", text: "Undo", onclick: doUndo }));
+    const n = undo.records.length;
+    const text = undo.failed ? "Couldn't restore — try again" : n === 1 ? "Deleted" : `${n} deleted`;
+    if (undo.restoring) notice.replaceChildren("Restoring…");
+    else notice.replaceChildren(`${text} · `, el("button", { type: "button", id: "undo", text: "Undo", onclick: doUndo }));
   } else if (flash) {
     notice.replaceChildren(flash.text);
   }
@@ -263,26 +266,44 @@ async function saveEdit(key, { name, category, subcategory }) {
   await load();
 }
 
+const expireUndo = (u) => setTimeout(() => { if (undo === u) { undo = null; render(); } }, UNDO_MS);
+
 async function deleteKeys(keys) {
-  const gone = records.filter((r) => keys.includes(r.key));
+  const wanted = new Set(keys);
+  const gone = records.filter((r) => wanted.has(r.key));
   if (!gone.length) return;
+  // A second delete inside the undo window adds to the first: one Undo brings both back.
+  const pending = undo && !undo.restoring ? undo.records.filter((r) => !wanted.has(r.key)) : [];
   clearTimeout(undo?.timer);
-  undo = {
-    records: gone,
-    text: gone.length === 1 ? "Deleted" : `${gone.length} deleted`,
-    timer: setTimeout(() => { undo = null; render(); }, UNDO_MS),
-  };
+  const u = { records: [...pending, ...gone], restoring: false, failed: false, timer: null };
+  u.timer = expireUndo(u);
+  undo = u;
   selection.remove(keys);
   await enqueue(() => store.remove(gone.map((r) => r.key)));
   await load();
 }
 
 async function doUndo() {
-  if (!undo) return;
-  const { records: back, timer } = undo;
-  clearTimeout(timer);
-  undo = null;
-  await enqueue(async () => { for (const r of back) await store.put(r); });
+  if (!undo || undo.restoring) return;
+  const u = undo;
+  clearTimeout(u.timer);
+  u.restoring = true;
+  u.failed = false;
+  render();
+  try {
+    // One write for the whole batch, and only for keys that are still missing:
+    // a page saved again since the delete is left alone.
+    await enqueue(async () => {
+      const present = new Set((await store.all()).map((r) => r.key));
+      await store.putMany(u.records.filter((r) => !present.has(r.key)));
+    });
+    if (undo === u) undo = null;
+  } catch (e) {
+    // Nothing is lost: keep the deleted records and leave Undo on screen until it works.
+    console.error(e);
+    u.restoring = false;
+    u.failed = true;
+  }
   await load();
 }
 
@@ -303,8 +324,14 @@ document.addEventListener("keydown", (e) => {
     $("search").focus();
   }
 });
+// A burst of storage events (bulk writes, visit counts) becomes one reload.
+let reloadTimer = null;
 chrome.storage.onChanged.addListener((_changes, area) => {
-  if (area === "local" && editingKey === null) { load(); loadMeta(); }
+  if (area !== "local") return;
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    if (editingKey === null) { load(); loadMeta(); }
+  }, 150);
 });
 
 $("product-name").textContent = PRODUCT_NAME;
