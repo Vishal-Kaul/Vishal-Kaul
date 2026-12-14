@@ -28,9 +28,9 @@
     }
   },
   "icons": {
-    "16": "assets/icons/idle-16.png",
-    "32": "assets/icons/idle-32.png",
-    "48": "assets/icons/idle-48.png",
-    "128": "assets/icons/idle-128.png"
+    "16": "assets/icons/brand-16.png",
+    "32": "assets/icons/brand-32.png",
+    "48": "assets/icons/brand-48.png",
+    "128": "assets/icons/brand-128.png"
   }
 }
