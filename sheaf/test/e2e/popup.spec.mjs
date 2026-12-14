@@ -12,8 +12,10 @@ test.after(async () => {
 
 const tabIdFor = (worker, url) =>
   worker.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
-const openPopup = async (tabId) => {
+// `init` runs in the popup before its own script (used to fake the shortcut state).
+const openPopup = async (tabId, init) => {
   const p = await env.context.newPage();
+  if (init) await p.addInitScript(init);
   await p.goto(`chrome-extension://${env.extensionId}/popup/popup.html?tab=${tabId}`);
   await p.waitForSelector("[data-ready]");
   return p;
@@ -67,4 +69,43 @@ test("unsaveable page shows message and only the library link", async () => {
   assert.equal(await popup.innerText("#meta"), "This page can't be saved");
   assert.equal(await popup.locator("#primary").count(), 0);
   assert.equal(await popup.innerText("#library"), "Open library ↗");
+});
+
+test("with no shortcut assigned the popup offers Set a shortcut instead of a key", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/portfolio.html?m9=unset`;
+  await page.goto(url);
+  const popup = await openPopup(await tabIdFor(worker, url), () => {
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
+  });
+  assert.equal(await popup.innerText("#primary-label"), "Save & close tab");
+  assert.equal(await popup.locator("#hint").count(), 0);
+  assert.doesNotMatch(await popup.innerText("body"), /Alt\+Shift\+S/);
+  assert.equal(await popup.innerText("#set-shortcut"), "Set a shortcut");
+  await popup.evaluate(() => {
+    window.__opened = [];
+    chrome.tabs.create = async (o) => { window.__opened.push(o.url); };
+    window.close = () => {};
+  });
+  await popup.locator("#set-shortcut").click();
+  assert.deepEqual(await popup.evaluate(() => window.__opened), ["chrome://extensions/shortcuts"]);
+});
+
+test("on a Mac the popup shows the keys as symbols; a changed key is shown as set", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/portfolio.html?m9=mac`;
+  await page.goto(url);
+  const tabId = await tabIdFor(worker, url);
+  let popup = await openPopup(tabId, () => {
+    Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: "macOS" }) });
+  });
+  assert.equal(await popup.innerText("#hint"), "⌥⇧S");
+  assert.equal(await popup.locator("#set-shortcut").isVisible(), false);
+  await popup.close();
+  popup = await openPopup(tabId, () => {
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }];
+  });
+  assert.equal(await popup.innerText("#hint"), "Ctrl+Shift+Y");
 });

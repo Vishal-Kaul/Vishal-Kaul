@@ -114,8 +114,9 @@ test("slash focuses search; opening via options page works", async () => {
   assert.equal(await page.evaluate(() => document.activeElement.id), "search");
 });
 
-const openLibrary = async () => {
+const openLibrary = async (init) => {
   const page = await env.context.newPage();
+  if (init) await page.addInitScript(init);
   await page.goto(`chrome-extension://${env.extensionId}/library/library.html`);
   await page.waitForSelector("[data-ready]");
   return page;
@@ -214,5 +215,29 @@ test("undoing a 3,000-row delete is one quick write", async () => {
   assert.ok(ms < 3000, `undo took ${ms} ms`);
   assert.equal((await allRecords(worker)).length, kept + N);
   assert.equal(await worker.evaluate(() => self.__writes), 1);
+  await page.close();
+});
+
+test("the header hint shows the real shortcut, or Set a shortcut when there is none", async () => {
+  let page = await openLibrary();
+  assert.equal(await page.innerText("#shortcut-hint"), "Press Alt+Shift+S on any tab to save it");
+  await page.close();
+
+  page = await openLibrary(() => {
+    Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: "macOS" }) });
+  });
+  assert.equal(await page.innerText("#shortcut-hint"), "Press ⌥⇧S on any tab to save it");
+  await page.close();
+
+  page = await openLibrary(() => {
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
+  });
+  assert.equal(await page.innerText("#shortcut-hint"), "Set a shortcut");
+  await page.evaluate(() => {
+    window.__opened = [];
+    chrome.tabs.create = async (o) => { window.__opened.push(o.url); };
+  });
+  await page.locator("#set-shortcut").click();
+  assert.deepEqual(await page.evaluate(() => window.__opened), ["chrome://extensions/shortcuts"]);
   await page.close();
 });

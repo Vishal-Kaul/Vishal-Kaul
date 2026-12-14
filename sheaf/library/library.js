@@ -7,6 +7,7 @@ import { toCsv, toJson } from "../lib/csv.js";
 import { mergeImport, recordsFromCsv, recordsFromJson } from "../lib/merge.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
+import { getShortcut, openShortcutSettings } from "../shared/shortcut.js";
 
 const $ = (id) => document.getElementById(id);
 const store = createStore(chrome.storage.local);
@@ -336,6 +337,13 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 $("product-name").textContent = PRODUCT_NAME;
 document.title = PRODUCT_NAME;
+async function showShortcut() {
+  const keys = await getShortcut();
+  $("shortcut-hint").replaceChildren(keys
+    ? `Press ${keys} on any tab to save it`
+    : el("a", { href: "#", id: "set-shortcut", text: "Set a shortcut", onclick: (e) => { e.preventDefault(); openShortcutSettings(); } }));
+}
+
 initAi();
 loadMeta();
-load().then(() => { document.body.dataset.ready = ""; });
+Promise.all([load(), showShortcut()]).then(() => { document.body.dataset.ready = ""; });
