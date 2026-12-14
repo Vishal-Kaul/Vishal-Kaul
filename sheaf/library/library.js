@@ -7,6 +7,7 @@ import { toCsv, toJson } from "../lib/csv.js";
 import { mergeImport, recordsFromCsv, recordsFromJson } from "../lib/merge.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
+import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
 import { getShortcut, openShortcutSettings } from "../shared/shortcut.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +23,7 @@ let lastClicked = null;
 let undo = null; // { records, timer, restoring, failed }: deletes that can still be undone
 let flash = null; // { text, timer } transient notice
 let meta = { settings: { backup: true }, lastBackupAt: null };
+let nextBackupAt = null; // when the next scheduled backup runs, if known
 let aiStatus = "unavailable"; // unavailable | downloadable | downloading | hidden
 let aiProgress = 0;
 let aiDismissed = false;
@@ -112,13 +114,22 @@ function render() {
   document.title = PRODUCT_NAME;
 }
 
+const DAY_MS = 86400000;
+const shortDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+
+function backupStatus() {
+  if (meta.backupFailedAt) return "Last backup failed";
+  if (meta.backupSkippedAt) return `Skipped ${shortDate(meta.backupSkippedAt)} (library shrank)`;
+  if (meta.lastBackupAt) return `Last backup ${shortDate(meta.lastBackupAt)}`;
+  if (nextBackupAt == null) return "";
+  const days = Math.ceil((nextBackupAt - Date.now()) / DAY_MS);
+  return days <= 0 ? "first backup today" : `first backup in ${days} ${days === 1 ? "day" : "days"}`;
+}
+
 function renderBackup() {
   const on = meta.settings.backup;
-  const fmt = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-  const last = meta.backupSkippedAt
-    ? ` · Skipped ${fmt(meta.backupSkippedAt)} (library shrank)`
-    : meta.lastBackupAt ? ` · Last backup ${fmt(meta.lastBackupAt)}` : "";
-  $("backup-toggle").textContent = `Weekly backup: ${on ? "on" : "off"}${on ? last : ""}`;
+  const status = on ? backupStatus() : "";
+  $("backup-toggle").textContent = `Weekly backup: ${on ? "on" : "off"}${status ? ` · ${status}` : ""}`;
 }
 
 function showFlash(text, ms = 5000) {
@@ -183,6 +194,12 @@ async function toggleBackup() {
 
 async function loadMeta() {
   try { meta = await store.getMeta(); } catch { /* keep defaults */ }
+  try {
+    const due = (await chrome.alarms.getAll())
+      .filter((a) => a.name === BACKUP_ALARM || a.name === FIRST_BACKUP_ALARM)
+      .map((a) => a.scheduledTime);
+    nextBackupAt = due.length ? Math.min(...due) : null;
+  } catch { nextBackupAt = null; }
   renderBackup();
 }
 

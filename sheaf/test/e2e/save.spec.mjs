@@ -205,3 +205,33 @@ test("saving the only tab in a window keeps the window open", async () => {
   assert.ok(await byUrl(worker, url));
   await worker.evaluate((id) => chrome.windows.remove(id), windowId);
 });
+
+test("the 20th saved page writes the first backup without waiting a week", async () => {
+  const { context, worker, serverUrl } = env;
+  const have = (await allRecords(worker)).length;
+  assert.equal((await worker.evaluate(() => self.__sheaf.store.getMeta())).lastBackupAt, null);
+  await worker.evaluate(async (n) => {
+    const recs = [];
+    for (let i = 0; i < n; i++) {
+      recs.push(self.__sheaf.newRecord({
+        url: `https://first-backup${i}.example.com/`, name: `Page ${i}`,
+        category: "Product", subcategory: "Productivity", categorySource: "rules",
+      }, Date.now()));
+    }
+    await self.__sheaf.store.putMany(recs);
+  }, 19 - have);
+  const page = await context.newPage();
+  await page.goto(`${serverUrl}/blog.html?first-backup=1`);
+  await page.bringToFront();
+  assert.equal((await saveWithSignals(page, worker)).status, "saved");
+  const meta = await waitFor(async () => {
+    const m = await worker.evaluate(() => self.__sheaf.store.getMeta());
+    return m.lastBackupAt ? m : null;
+  });
+  assert.equal(meta.lastBackupCount, 20);
+  assert.equal(meta.backups.length, 1);
+  const [item] = await worker.evaluate((id) => chrome.downloads.search({ id }), meta.backups[0]);
+  assert.equal(item.state, "complete");
+  const alarms = await worker.evaluate(() => chrome.alarms.getAll());
+  assert.deepEqual(alarms.map((a) => a.name), ["weekly-backup"]);
+});

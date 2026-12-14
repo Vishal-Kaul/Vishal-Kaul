@@ -7,7 +7,7 @@ import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
 import { refineWithAi } from "./ai-bridge.js";
-import { runBackup, ensureAlarm, BACKUP_ALARM } from "./backup.js";
+import { runBackup, ensureAlarm, firstBackupDue, BACKUP_ALARM, FIRST_BACKUP_ALARM } from "./backup.js";
 
 const store = createStore(chrome.storage.local);
 const STATE_KEY = "tabState";
@@ -62,7 +62,10 @@ async function saveActive(override) {
     icon.flashError();
     return { status: result.status };
   }
-  if (result.status === "saved") refineWithAi(result.record.key, signals, { store, serial });
+  if (result.status === "saved") {
+    refineWithAi(result.record.key, signals, { store, serial });
+    firstBackupDue(store).then((due) => due && backupNow()).catch((e) => console.error(e));
+  }
   // The tab may have moved on while the page was being read: re-read it and
   // close it only if it still shows the page that is now in the library.
   const closed = await closeSavedTab(chrome.tabs, tab.id, result.record.key);
@@ -141,16 +144,30 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 const seed = () => serial(async () => writeState(seedState(await chrome.tabs.query({}))));
-const setup = () => { seed(); ensureAlarm(chrome.alarms).catch((e) => console.error(e)); };
+const setup = () => { seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
 
+// Not in the serial queue: a backup waits for its download to finish, and a save
+// must never wait behind that. One backup at a time.
+let backingUp = null;
+function backupNow() {
+  backingUp ??= (async () => {
+    try {
+      if (!(await store.getMeta()).settings.backup) return { status: "skipped", reason: "off" };
+      const result = await runBackup(store, chrome.downloads, Date.now());
+      if (result.status === "done") await ensureAlarm(chrome.alarms, store); // retires the first-backup alarm
+      return result;
+    } finally {
+      backingUp = null;
+    }
+  })();
+  return backingUp;
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== BACKUP_ALARM) return;
-  serial(async () => {
-    if (!(await store.getMeta()).settings.backup) return;
-    await runBackup(store, chrome.downloads, Date.now());
-  }).catch((e) => console.error(e));
+  if (alarm.name !== BACKUP_ALARM && alarm.name !== FIRST_BACKUP_ALARM) return;
+  backupNow().catch((e) => console.error(e));
 });
 
 // The library may delete, import or edit records: refresh the active tab's icon.
@@ -179,4 +196,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // Test hook only; reachable solely from the extension's own worker context.
-self.__sheaf = { saveActive, store, newRecord, icon };
+self.__sheaf = { saveActive, store, newRecord, icon, backupNow };

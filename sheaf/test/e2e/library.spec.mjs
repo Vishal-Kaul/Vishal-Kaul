@@ -241,3 +241,27 @@ test("the header hint shows the real shortcut, or Set a shortcut when there is n
   assert.deepEqual(await page.evaluate(() => window.__opened), ["chrome://extensions/shortcuts"]);
   await page.close();
 });
+
+test("the footer says when the first backup is due, when one failed, and when the last one ran", async () => {
+  const { worker } = env;
+  const setMeta = (patch) => worker.evaluate((p) => self.__sheaf.store.setMeta(p), patch);
+  const footer = (page, re) => page.waitForFunction(
+    (src) => new RegExp(src).test(document.getElementById("backup-toggle").textContent), re.source);
+  await setMeta({ lastBackupAt: null, backupFailedAt: null, backupSkippedAt: null });
+  const page = await openLibrary();
+  await footer(page, /^Weekly backup: on · first backup in 1 day$/);
+
+  await setMeta({ backupFailedAt: Date.now() });
+  await footer(page, /^Weekly backup: on · Last backup failed$/);
+
+  const result = await worker.evaluate(() => self.__sheaf.backupNow());
+  assert.equal(result.status, "done");
+  const when = await page.evaluate(() => new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" }));
+  await footer(page, new RegExp(`^Weekly backup: on · Last backup ${when}$`));
+
+  await page.locator("#backup-toggle").click();
+  await footer(page, /^Weekly backup: off$/);
+  await page.locator("#backup-toggle").click();
+  await footer(page, /^Weekly backup: on · Last backup/);
+  await page.close();
+});
