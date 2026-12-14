@@ -23,7 +23,7 @@
     <label class="search">
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 9.2L12.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       <input id="search" type="text" autocomplete="off" spellcheck="false" aria-label="Search">
-      <kbd>/</kbd>
+      <kbd class="kbd">/</kbd>
     </label>
   </div>
   <div class="right">
@@ -41,16 +41,24 @@
     <div id="tabs" role="group" aria-label="Categories"></div>
     <div id="tabright">
       <span id="notice" hidden></span>
-      <span id="ai-prompt" hidden></span>
-      <span id="range"></span>
-      <span class="pager"><button id="prev" type="button" aria-label="Previous page">‹</button><button id="next" type="button" aria-label="Next page">›</button></span>
+      <span id="range" class="range"></span>
+      <span class="pager" id="pager"><button id="prev" type="button" aria-label="Previous page">‹</button><button id="next" type="button" aria-label="Next page">›</button></span>
     </div>
   </div>
   <div id="table" role="table">
     <div id="thead" class="row head" role="row"></div>
     <div id="tbody"></div>
   </div>
-  <div id="settings"><button type="button" id="backup-toggle"></button></div>
+  <div id="settings">
+    <div class="left">
+      <button type="button" id="backup-toggle" role="switch"></button>
+      <span id="ai-prompt" hidden></span>
+    </div>
+    <div class="right" id="pager-bottom" hidden>
+      <span id="range-bottom" class="range"></span>
+      <span class="pager"><button id="prev-bottom" type="button" aria-label="Previous page">‹</button><button id="next-bottom" type="button" aria-label="Next page">›</button></span>
+    </div>
+  </div>
 </main>
 <script type="module" src="library.js"></script>
 </body>

@@ -10,11 +10,13 @@ const domainOf = (url) => displayLink(url).split(/[/?]/)[0];
 
 async function init() {
   document.title = PRODUCT_NAME;
+  $("product-name").textContent = PRODUCT_NAME;
   const s = (await chrome.runtime.sendMessage({ type: "state-for-active", tabId }).catch(() => null)) || { saved: false, title: "", url: "" };
   $("title").textContent = s.title || s.url || "";
   const primary = $("primary");
   if (!isSaveable(s.url)) {
-    $("meta").textContent = "This page can't be saved";
+    $("meta").textContent = "This page can’t be saved";
+    $("meta").classList.add("plain");
     primary.remove();
   } else if (s.saved) {
     const n = s.record.visits;

@@ -67,7 +67,7 @@ test("unsaveable page shows message and only the library link", async () => {
   await page.goto("chrome://version");
   const tabId = await tabIdFor(worker, "chrome://version/");
   const popup = await openPopup(tabId);
-  assert.equal(await popup.innerText("#meta"), "This page can't be saved");
+  assert.equal(await popup.innerText("#meta"), "This page can’t be saved");
   assert.equal(await popup.locator("#primary").count(), 0);
   assert.equal(await popup.innerText("#library"), "Open library ↗");
 });

@@ -15,9 +15,12 @@
   --color-rule-head: #E2DCCF;
   --color-rule-strong: #CFC8B8;
   --color-rule-ledger: #BDB5A3;
+  --color-control: #8A857A;
   --color-accent: #C93A22;
   --color-accent-ink: #A3301B;
   --color-accent-tint: #F6DED8;
+  --color-accent-tint-hover: #F2D5CE;
+  --color-accent-rule: #EBCDC5;
   --color-success: #1F7A55;
   --color-success-ink: #1F6247;
   --color-success-tint: #DDEEE6;

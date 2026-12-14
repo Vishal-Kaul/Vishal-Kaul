@@ -117,7 +117,8 @@ export function renderRow(rec, { selected, editing, handlers }) {
   } else {
     nameCell.textContent = rec.name;
     nameCell.title = rec.name;
-    catCell.textContent = label(rec.category, rec.subcategory);
+    // Real text, so it reads and copies as "Portfolio · Designer"; the dot is only styled.
+    catCell.append(rec.category, el("span", { class: "sep", text: " · " }), rec.subcategory);
   }
   const link = el("a", { href: rec.url, target: "_blank", rel: "noopener", text: displayLink(rec.url), title: rec.url });
   row.append(

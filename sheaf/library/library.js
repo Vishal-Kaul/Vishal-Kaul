@@ -11,6 +11,7 @@ import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
 import { getShortcut, openShortcutSettings } from "../shared/shortcut.js";
 
 const $ = (id) => document.getElementById(id);
+const sep = () => el("span", { class: "sep", text: " · " });
 const store = createStore(chrome.storage.local);
 const selection = createSelection();
 const UNDO_MS = 5000;
@@ -44,22 +45,34 @@ function render() {
   state.page = result.page;
   $("search").placeholder = `Search ${records.length} saved ${records.length === 1 ? "site" : "sites"}`;
 
+  // Tabs are built once and then updated, so a pressed tab keeps focus and its place.
   const tabs = $("tabs");
-  tabs.replaceChildren();
-  for (const t of ["All", ...MAIN]) {
-    const active = state.tab === t;
-    tabs.append(el("button", {
-      type: "button", class: "tab" + (active ? " active" : ""), "aria-pressed": String(active),
-      "data-tab": t, onclick: () => setTab(t),
-    }, [
-      t === "All" ? null : el("span", { class: "dot", style: `background: var(--cat-${t.toLowerCase()}-dot)` }),
-      el("span", { class: "label", text: t }),
-      el("span", { class: "count", text: String(result.counts[t]) }),
-    ]));
+  if (!tabs.children.length) {
+    for (const t of ["All", ...MAIN]) {
+      tabs.append(el("button", { type: "button", class: "tab", "data-tab": t, onclick: () => setTab(t) }, [
+        t === "All" ? null : el("span", { class: "dot", style: `background: var(--cat-${t.toLowerCase()}-dot)` }),
+        el("span", { class: "label", "data-label": t, text: t }),
+        el("span", { class: "count" }),
+      ]));
+    }
   }
-  $("range").textContent = result.rangeText;
-  $("prev").disabled = result.page <= 1;
-  $("next").disabled = result.page >= result.pageCount;
+  for (const tab of tabs.children) {
+    const active = state.tab === tab.dataset.tab;
+    const n = result.counts[tab.dataset.tab];
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-pressed", String(active));
+    const count = tab.querySelector(".count");
+    count.textContent = String(n);
+    count.classList.toggle("zero", n === 0);
+  }
+  // With nothing to count there is nothing to page through.
+  const some = result.total > 0;
+  const many = result.pageCount > 1;
+  $("range").hidden = $("pager").hidden = !some;
+  $("pager-bottom").hidden = !many;
+  $("range").textContent = $("range-bottom").textContent = result.rangeText;
+  $("prev").disabled = $("prev-bottom").disabled = result.page <= 1;
+  $("next").disabled = $("next-bottom").disabled = result.page >= result.pageCount;
 
   const notice = $("notice");
   notice.hidden = !undo && !flash;
@@ -67,7 +80,7 @@ function render() {
     const n = undo.records.length;
     const text = undo.failed ? "Couldn't restore — try again" : n === 1 ? "Deleted" : `${n} deleted`;
     if (undo.restoring) notice.replaceChildren("Restoring…");
-    else notice.replaceChildren(`${text} · `, el("button", { type: "button", id: "undo", text: "Undo", onclick: doUndo }));
+    else notice.replaceChildren(text, sep(), el("button", { type: "button", id: "undo", text: "Undo", onclick: doUndo }));
   } else if (flash) {
     notice.replaceChildren(flash.text);
   }
@@ -186,7 +199,11 @@ async function reloadWhenIdle() {
 function renderBackup() {
   const on = meta.settings.backup;
   const status = on ? backupStatus() : "";
-  $("backup-toggle").textContent = `Weekly backup: ${on ? "on" : "off"}${status ? ` · ${status}` : ""}`;
+  $("backup-toggle").setAttribute("aria-checked", String(on));
+  $("backup-toggle").replaceChildren(
+    el("span", { class: "state", text: `Weekly backup: ${on ? "on" : "off"}` }),
+    ...(status ? [sep(), status] : []),
+  );
 }
 
 function showFlash(text, ms = 5000) {
@@ -214,6 +231,7 @@ function setExportOpen(open) {
   $("export-menu").hidden = !open;
   $("export").setAttribute("aria-expanded", String(open));
 }
+const exportOpen = () => !$("export-menu").hidden;
 
 async function doExport(kind) {
   setExportOpen(false);
@@ -290,7 +308,7 @@ function renderAiPrompt() {
   node.replaceChildren(
     "Smarter sorting is available on this computer. ",
     el("button", { type: "button", id: "ai-on", text: "Turn on", onclick: turnOnAi }),
-    " · ",
+    sep(),
     el("button", { type: "button", id: "ai-dismiss", text: "Dismiss", onclick: dismissAi }),
   );
 }
@@ -338,7 +356,20 @@ function resetView() {
   lastClicked = null;
   editingKey = null;
 }
-function setTab(t) { state.tab = t; resetView(); render(); }
+function setTab(t) {
+  state.tab = t;
+  resetView();
+  render();
+  // On a narrow screen the tab row scrolls sideways: keep the chosen tab in view.
+  $("tabs").querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function turnPage(by, toTop) {
+  state.page += by;
+  selection.clear();
+  lastClicked = null;
+  render();
+  if (toTop) window.scrollTo(0, 0);
+}
 // First click sorts, second reverses, third goes back to newest first.
 function setSort(key) {
   const first = key === "visits" ? "desc" : "asc";
@@ -431,15 +462,33 @@ $("search").addEventListener("keydown", (e) => {
   resetView();
   render();
 });
-$("prev").addEventListener("click", () => { state.page--; selection.clear(); lastClicked = null; render(); });
-$("next").addEventListener("click", () => { state.page++; selection.clear(); lastClicked = null; render(); });
+$("prev").addEventListener("click", () => turnPage(-1));
+$("next").addEventListener("click", () => turnPage(1));
+$("prev-bottom").addEventListener("click", () => turnPage(-1, true));
+$("next-bottom").addEventListener("click", () => turnPage(1, true));
 $("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; doImport(f); });
-$("export").addEventListener("click", () => setExportOpen($("export-menu").hidden));
+$("export").addEventListener("click", () => setExportOpen(!exportOpen()));
+document.addEventListener("click", (e) => {
+  if (exportOpen() && !e.target.closest?.("#export-wrap")) setExportOpen(false);
+});
+// Where there is no hover (a phone), a tap on a row shows its actions; a second tap puts them away.
+$("tbody").addEventListener("click", (e) => {
+  const row = e.target.closest(".row.body");
+  if (!row || e.target.closest("a, button, input, select")) return;
+  for (const other of $("tbody").querySelectorAll(".row.open")) if (other !== row) other.classList.remove("open");
+  row.classList.toggle("open");
+});
 $("export-csv").addEventListener("click", () => doExport("csv"));
 $("export-json").addEventListener("click", () => doExport("json"));
 $("backup-toggle").addEventListener("click", toggleBackup);
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && exportOpen()) {
+    e.preventDefault();
+    setExportOpen(false);
+    $("export").focus();
+    return;
+  }
   const t = e.target;
   const typing = t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(t.tagName));
   if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -459,9 +508,11 @@ $("product-name").textContent = PRODUCT_NAME;
 document.title = PRODUCT_NAME;
 async function showShortcut() {
   const keys = await getShortcut();
-  $("shortcut-hint").replaceChildren(keys
-    ? `Press ${keys} on any tab to save it`
-    : el("a", { href: "#", id: "set-shortcut", text: "Set a shortcut", onclick: (e) => { e.preventDefault(); openShortcutSettings(); } }));
+  // "Alt+Shift+S" becomes three keycaps; a Mac's "⌥⇧S" is one.
+  const caps = (keys || "").split("+").flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
+  $("shortcut-hint").replaceChildren(...(keys
+    ? ["Press ", ...caps.filter(Boolean), " on any tab to save it"]
+    : [el("a", { href: "#", id: "set-shortcut", text: "Set a shortcut", onclick: (e) => { e.preventDefault(); openShortcutSettings(); } })]));
 }
 
 initAi();

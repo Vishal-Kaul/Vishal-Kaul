@@ -32,7 +32,7 @@ If you downloaded a release zip (`sheaf-v0.1.0.zip`), unzip it first and choose 
 
 **The icon.** Click it to save the current page without closing it, or to open your library. The icon shows when the current page is already saved.
 
-**The library.** Open it from the icon's popup, or right-click the icon and choose **Options**. Click a page's name to open it. Hover a row to copy its link, edit it, or delete it.
+**The library.** Open it from the icon's popup, or right-click the icon and choose **Options**. Click a page's name to open it. Hover a row to copy its link, edit it, or delete it (in a narrow window, click the row instead).
 
 **Categories.** Every page is filed as a main category and a subcategory, for example "Product · Productivity". The main categories are Portfolio, Blog, Product, Service and Other. You can change any page's category in the library; your choice is never overwritten afterwards.
 
