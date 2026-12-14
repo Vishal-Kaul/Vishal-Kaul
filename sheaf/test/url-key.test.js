@@ -87,3 +87,17 @@ test("displayLink shows the hash route", () => {
   assert.equal(displayLink("https://www.app.example.com/#/projects/alpha"), "app.example.com/#/projects/alpha");
   assert.equal(displayLink("https://a.com/x#top"), "a.com/x");
 });
+
+test("displayLink shows non-English paths as written, not percent-encoded", () => {
+  assert.equal(displayLink("https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC"), "ja.wikipedia.org/wiki/東京");
+  assert.equal(displayLink("https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%82%D8%A7%D9%87%D8%B1%D8%A9?x=1"), "ar.wikipedia.org/wiki/القاهرة?x=1");
+  assert.equal(displayLink("https://a.com/caf%C3%A9/menu"), "a.com/café/menu");
+});
+
+test("displayLink keeps the encoded form when decoding would mislead", () => {
+  assert.equal(displayLink("https://a.com/a%2Fb%3Fc%23d"), "a.com/a%2Fb%3Fc%23d"); // reserved characters stay encoded
+  assert.equal(displayLink("https://a.com/%E6%9D"), "a.com/%E6%9D"); // broken encoding
+  assert.equal(displayLink("https://a.com/x%0Ay"), "a.com/x%0Ay"); // control characters
+  assert.equal(displayLink("https://a.com/%E2%80%AEgpj.exe"), "a.com/%E2%80%AEgpj.exe"); // direction override
+  assert.equal(displayLink("https://a.com/a%20b"), "a.com/a%20b"); // a space would look like two links
+});

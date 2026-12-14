@@ -47,10 +47,24 @@ export function normalizeUrl(url) {
   return `https://${host}${port}${path}${search ? `?${search}` : ""}${hash}`;
 }
 
+// Spaces, control characters and text-direction overrides would make a link read as
+// something it is not, so a path containing any of them stays percent-encoded.
+const MISLEADING = /[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+// "/wiki/%E6%9D%B1%E4%BA%AC" reads as "/wiki/東京". Display only: keys and hrefs stay encoded.
+function readablePath(path) {
+  try {
+    const decoded = decodeURI(path);
+    return MISLEADING.test(decoded) ? path : decoded;
+  } catch {
+    return path;
+  }
+}
+
 export function displayLink(url) {
   const n = normalizeUrl(url);
   if (!n) return String(url);
   const u = new URL(n);
-  const path = u.pathname === "/" ? "" : u.pathname;
+  const path = u.pathname === "/" ? "" : readablePath(u.pathname);
   return `${u.host}${path || (u.hash ? "/" : "")}${u.search}${u.hash}`;
 }

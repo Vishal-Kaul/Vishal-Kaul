@@ -49,7 +49,7 @@ function render() {
   for (const t of ["All", ...MAIN]) {
     const active = state.tab === t;
     tabs.append(el("button", {
-      type: "button", class: "tab" + (active ? " active" : ""), role: "tab", "aria-selected": String(active),
+      type: "button", class: "tab" + (active ? " active" : ""), "aria-pressed": String(active),
       "data-tab": t, onclick: () => setTab(t),
     }, [
       t === "All" ? null : el("span", { class: "dot", style: `background: var(--cat-${t.toLowerCase()}-dot)` }),
@@ -210,8 +210,13 @@ function today() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+function setExportOpen(open) {
+  $("export-menu").hidden = !open;
+  $("export").setAttribute("aria-expanded", String(open));
+}
+
 async function doExport(kind) {
-  $("export-menu").hidden = true;
+  setExportOpen(false);
   const all = await store.all();
   const base = `${PRODUCT_NAME.toLowerCase()}-export-${today()}`;
   if (kind === "csv") download(`${base}.csv`, toCsv(all), "text/csv;charset=utf-8");
@@ -428,9 +433,9 @@ $("search").addEventListener("keydown", (e) => {
 });
 $("prev").addEventListener("click", () => { state.page--; selection.clear(); lastClicked = null; render(); });
 $("next").addEventListener("click", () => { state.page++; selection.clear(); lastClicked = null; render(); });
-$("import").addEventListener("click", (e) => { e.preventDefault(); $("import-file").click(); });
+$("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; doImport(f); });
-$("export").addEventListener("click", (e) => { e.preventDefault(); $("export-menu").hidden = !$("export-menu").hidden; });
+$("export").addEventListener("click", () => setExportOpen($("export-menu").hidden));
 $("export-csv").addEventListener("click", () => doExport("csv"));
 $("export-json").addEventListener("click", () => doExport("json"));
 $("backup-toggle").addEventListener("click", toggleBackup);

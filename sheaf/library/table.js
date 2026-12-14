@@ -46,7 +46,8 @@ export function renderHead(root, { sortKey, sortDir, selection, pageKeys, total,
   }
   for (const [key, text, cls] of COLUMNS) {
     const sorted = sortKey === key;
-    root.append(el("div", { class: cls, role: "columnheader" },
+    const ariaSort = !sorted ? "none" : sortDir === "asc" ? "ascending" : "descending";
+    root.append(el("div", { class: cls, role: "columnheader", "aria-sort": ariaSort },
       el("button", {
         type: "button", class: "hcell" + (sorted ? " sorted" : ""),
         text: text + (sorted ? (sortDir === "asc" ? " ↑" : " ↓") : ""),
@@ -65,10 +66,11 @@ export function renderRow(rec, { selected, editing, handlers }) {
   row.append(el("div", { class: "c-check" },
     checkbox(selected ? "true" : "false", (e) => handlers.toggle(rec.key, e.shiftKey), `Select ${rec.name}`)));
 
-  const nameCell = el("div", { class: "c-name", role: "cell" });
+  // dir="auto": an Arabic or Hebrew name reads right-to-left without turning the row round.
+  const nameCell = el("div", { class: "c-name", role: "cell", dir: "auto" });
   const catCell = el("div", { class: "c-cat", role: "cell" });
   if (editing) {
-    const input = el("input", { class: "edit-name", type: "text", value: rec.name, "aria-label": "Name" });
+    const input = el("input", { class: "edit-name", type: "text", value: rec.name, "aria-label": "Name", dir: "auto" });
     input.value = rec.name;
     const select = el("select", { class: "edit-cat", "aria-label": "Category" });
     for (const main of MAIN) {
@@ -125,7 +127,8 @@ export function renderRow(rec, { selected, editing, handlers }) {
     el("div", { class: "c-visits", role: "cell", text: String(rec.visits) }),
   );
   row.append(el("div", { class: "pill" }, [
-    el("a", { class: "open", href: rec.url, target: "_blank", rel: "noopener", text: "Open ↗" }),
+    // The Link cell is already the row's keyboard stop for opening the page.
+    el("a", { class: "open", href: rec.url, target: "_blank", rel: "noopener", text: "Open ↗", tabindex: "-1" }),
     el("button", { type: "button", class: "copy", text: "Copy link", onclick: (e) => handlers.copy(rec, e.currentTarget) }),
     el("button", { type: "button", class: "edit", text: "Edit", onclick: () => handlers.edit(rec.key) }),
     el("span", { class: "sep" }),

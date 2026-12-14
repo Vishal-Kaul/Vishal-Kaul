@@ -12,16 +12,22 @@ const SORTERS = {
   savedAt: (a, b) => a.savedAt - b.savedAt,
 };
 
+// Lower case without accents, so "resume" finds "Résumé" and the other way round.
+export function fold(text) {
+  const s = String(text ?? "");
+  return (/[^\x00-\x7f]/.test(s) ? s.normalize("NFD").replace(/\p{M}+/gu, "") : s).toLowerCase();
+}
+
 function matches(rec, needle) {
   return (
-    (rec.name || "").toLowerCase().includes(needle) ||
-    displayLink(rec.url).toLowerCase().includes(needle) ||
-    label(rec.category, rec.subcategory).toLowerCase().includes(needle)
+    fold(rec.name).includes(needle) ||
+    fold(displayLink(rec.url)).includes(needle) ||
+    fold(label(rec.category, rec.subcategory)).includes(needle)
   );
 }
 
 export function runQuery(records, { search = "", tab = "All", sortKey = "savedAt", sortDir = "desc", page = 1 } = {}) {
-  const needle = search.trim().toLowerCase();
+  const needle = fold(search.trim());
   const searched = needle ? records.filter((r) => matches(r, needle)) : records;
 
   const counts = { All: searched.length };

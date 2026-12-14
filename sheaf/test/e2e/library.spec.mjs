@@ -552,3 +552,76 @@ test("a search with no results says so in plain text, and Esc clears the search"
   await page.locator("#search").press("Escape");
   await page.close();
 });
+
+// --- S11 / S12: accessibility and other languages ------------------------------------
+test("the sorted column announces its direction", async () => {
+  const page = await openLibrary();
+  const sorts = () => page.locator('#thead [role="columnheader"]').evaluateAll((ns) => ns.map((n) => n.getAttribute("aria-sort")));
+  assert.deepEqual(await sorts(), ["none", "none", "none", "none"]);
+  await page.locator("#thead .c-name .hcell").click();
+  assert.deepEqual(await sorts(), ["ascending", "none", "none", "none"]);
+  await page.locator("#thead .c-name .hcell").click();
+  assert.deepEqual(await sorts(), ["descending", "none", "none", "none"]);
+  await page.close();
+});
+
+test("Import and Export are buttons, and Export says whether its menu is open", async () => {
+  const page = await openLibrary();
+  assert.equal(await page.locator("#import").evaluate((n) => n.tagName), "BUTTON");
+  const exp = page.locator("#export");
+  assert.equal(await exp.evaluate((n) => n.tagName), "BUTTON");
+  assert.equal(await exp.getAttribute("aria-controls"), "export-menu");
+  assert.equal(await exp.getAttribute("aria-expanded"), "false");
+  await exp.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await exp.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator("#export-menu").isVisible(), true);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-json").click()]);
+  assert.match(download.suggestedFilename(), /\.json$/);
+  assert.equal(await exp.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator("#export-menu").isVisible(), false);
+  await page.close();
+});
+
+test("each row has one tab stop for its link, and the category filters are plain toggle buttons", async () => {
+  const page = await openLibrary();
+  await page.locator("#search").fill("edit-a");
+  await page.locator(`${rowSel("a")} .cb`).focus();
+  const stops = [];
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    stops.push(await page.evaluate(() => {
+      const a = document.activeElement;
+      return a.closest(".row.body") ? (a.closest(".c-link") ? "link" : a.className) : "outside";
+    }));
+  }
+  assert.deepEqual(stops, ["link", "copy", "edit", "delete", "outside", "outside"]);
+
+  assert.equal(await page.locator('[role="tab"], [role="tablist"]').count(), 0);
+  assert.equal(await page.locator("#tabs").getAttribute("role"), "group");
+  assert.equal(await page.locator('.tab[data-tab="All"]').getAttribute("aria-pressed"), "true");
+  await page.locator('.tab[data-tab="Blog"]').click();
+  assert.equal(await page.locator('.tab[data-tab="All"]').getAttribute("aria-pressed"), "false");
+  assert.equal(await page.locator('.tab[data-tab="Blog"]').getAttribute("aria-pressed"), "true");
+  await page.close();
+});
+
+test("right-to-left names and non-English links read correctly", async () => {
+  await seed(env.worker, [{
+    url: "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%82%D8%A7%D9%87%D8%B1%D8%A9", name: "القاهرة - ويكيبيديا",
+    category: "Other", subcategory: "Resource", categorySource: "rules",
+  }]);
+  const page = await openLibrary();
+  await page.locator("#search").fill("القاهرة");
+  const row = page.locator(".row.body");
+  assert.equal(await row.count(), 1);
+  assert.equal(await row.locator(".c-name").getAttribute("dir"), "auto");
+  assert.equal(await row.locator(".c-name").evaluate((n) => getComputedStyle(n).direction), "rtl");
+  assert.equal(await row.locator(".c-link a").innerText(), "ar.wikipedia.org/wiki/القاهرة");
+  assert.match(await row.locator(".c-link a").getAttribute("href"), /%D8%A7%D9%84/);
+  await row.hover();
+  await row.locator(".pill .edit").click();
+  assert.equal(await page.locator(".edit-name").getAttribute("dir"), "auto");
+  await page.locator(".edit-name").press("Escape");
+  await page.close();
+});

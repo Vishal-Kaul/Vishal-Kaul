@@ -28,6 +28,7 @@ test("not-saved page shows title, domain, save button, hint and library link", a
   await page.goto(url);
   const popup = await openPopup(await tabIdFor(worker, url));
   assert.equal(await popup.innerText("#title"), await page.title());
+  assert.equal(await popup.getAttribute("#title", "dir"), "auto"); // right-to-left titles read correctly
   assert.equal(await popup.innerText("#meta"), "127.0.0.1:" + new URL(serverUrl).port);
   assert.equal(await popup.innerText("#primary-label"), "Save & close tab");
   assert.equal(await popup.innerText("#hint"), "Alt+Shift+S");

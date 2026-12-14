@@ -44,9 +44,9 @@ If you downloaded a release zip (`sheaf-v0.1.0.zip`), unzip it first and choose 
 
 ## Export, import and backup
 
-- **Export** (top right of the library) downloads your saved pages as a CSV (opens in Sheets or Excel) or JSON file.
-- **Import** reads a Sheaf JSON or CSV file. It also reads an old Google Sheet exported as CSV, as long as it has a column of links. Pages you already have are merged, not duplicated.
-- **Weekly backup.** Once a week Sheaf saves a backup file into your Downloads folder, in a folder called `Sheaf`. It keeps the latest 4. You can turn this off at the bottom of the library.
+- **Export** (top right of the library) downloads your saved pages as a backup file (JSON) or a spreadsheet (CSV, opens in Sheets or Excel).
+- **Import** reads a Sheaf JSON or CSV file. It also reads a spreadsheet you made or edited yourself, as long as it has a column of links (a "Link" or "URL" heading helps; "Site", "Category" and "Visits" columns are picked up by name). Pages you already have are merged, not duplicated.
+- **Weekly backup.** After the first day (or your 20th saved page), and then once a week, Sheaf saves a backup file into your Downloads folder, in a folder called `Sheaf`. It keeps the latest 4. You can turn this off at the bottom of the library.
 
 To restore: open the library, click **Import**, and choose a backup file.
 

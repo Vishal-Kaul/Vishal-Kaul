@@ -85,3 +85,17 @@ test("headerState goes none -> some -> page -> all", () => {
   assert.equal(s.headerState(page), "none");
   assert.equal(s.size, 0);
 });
+
+test("search ignores accents and case in both directions", () => {
+  const recs = [
+    { key: "1", url: "https://a.com/1", name: "Café Müller", category: "Blog", subcategory: "Design", visits: 1, savedAt: 1 },
+    { key: "2", url: "https://b.com/resume", name: "Plain", category: "Blog", subcategory: "Design", visits: 1, savedAt: 2 },
+    { key: "3", url: "https://c.com/%C3%A9cole", name: "School", category: "Blog", subcategory: "Design", visits: 1, savedAt: 3 },
+  ];
+  const find = (search) => runQuery(recs, { search }).rows.map((r) => r.key);
+  assert.deepEqual(find("cafe muller"), ["1"]);
+  assert.deepEqual(find("CAFÉ"), ["1"]);
+  assert.deepEqual(find("résumé"), ["2"]);
+  assert.deepEqual(find("ecole"), ["3"]);
+  assert.deepEqual(find("école"), ["3"]);
+});

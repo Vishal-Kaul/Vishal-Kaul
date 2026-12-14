@@ -219,7 +219,7 @@ Matches the v2 Figma frames `Library` and `Library · 3 selected`. **Text only.*
   - The default is newest saved first.
 - **Hover a row:** the v1 dark pill toolbar appears on the right with Open ↗, Copy link, Edit, Delete. The owner preferred it over plain text (2026-11-24).
 - **Hover a link:** it turns ink, gets an underline and shows "↗". Clicking it opens the page in a new tab.
-  - **Edit** turns the Site name and the Category into in-place fields. Category is a plain list of the fixed categories. Enter saves; Esc cancels.
+  - **Edit** turns the Site name and the Category into in-place fields. Category is a plain list of the fixed categories. Enter, clicking away or picking a category saves; Esc cancels.
   - **Delete** removes the row, and a plain line "Deleted · Undo" appears in the tab row for 5 seconds.
 - **Multiple selection (Gmail style):**
   - Each row has a checkbox. Shift-click selects a range.
@@ -232,10 +232,10 @@ Matches the v2 Figma frames `Library` and `Library · 3 selected`. **Text only.*
 
 ### 5.8 Backup, export and import
 
-- **Export:** CSV (one row per page: name, url, category, subcategory, visits, saved date) and JSON (the full records plus the schema version).
+- **Export:** "Backup file (JSON)" (the full records plus the schema version) and "Spreadsheet (CSV)" (one row per page: name, url, category, subcategory, visits, saved_at, category_source, last_visited_at, updated_at).
 - **Import (v1 scope):**
   - Sheaf's own CSV and JSON.
-  - Any CSV that has a column of URLs, such as the owner's old Google Sheet. The URL column is detected automatically. These rows are filed with rules based on the URL alone.
+  - Any CSV that has a column of URLs, such as the owner's old Google Sheet. Columns are matched by header name (any case or order; "Site" and "Link" are accepted; extra columns are ignored); without a header the URL column is detected automatically. Comma, semicolon and tab files are read, bare domains get `https://`, and only ISO dates are trusted. Rows without a valid category are filed with rules based on the URL alone. The notice reports new, updated and skipped rows.
 - **Import merge rules** for a URL that already exists:
   - `visits`: take the larger number. Never add them.
   - `savedAt`: the earlier date.
@@ -244,7 +244,9 @@ Matches the v2 Figma frames `Library` and `Library · 3 selected`. **Text only.*
   - Import never deletes rows.
 - **Weekly backup:** a `chrome.alarms` alarm writes `Downloads/Sheaf/sheaf-backup-YYYY-MM-DD.json` with `chrome.downloads`.
   - It keeps the last 4 files, deleting only files it created itself, which it tracks by download ID.
-  - It skips writing when the library is empty, or has fewer than half the rows of the previous backup.
+  - It skips writing when the library is empty. When the library has fewer than half the rows of the previous backup it skips once, then backs up on the next run.
+  - The first backup runs after one day or at 20 saved pages, whichever comes first.
+  - A backup counts only once Chrome reports the download complete; until then nothing is rotated, and a failure shows as "Last backup failed".
   - It is on by default. Turning it off is one text toggle.
 
 ### 5.11 Phone and tablet access (Google Drive sync)

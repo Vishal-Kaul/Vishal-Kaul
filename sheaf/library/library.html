@@ -28,17 +28,17 @@
   </div>
   <div class="right">
     <span class="hint" id="shortcut-hint"></span>
-    <a href="#" id="import" class="toplink">Import</a>
+    <button type="button" id="import" class="toplink">Import</button>
     <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden>
     <span id="export-wrap">
-      <a href="#" id="export" class="toplink">Export</a>
+      <button type="button" id="export" class="toplink" aria-expanded="false" aria-controls="export-menu">Export</button>
       <span id="export-menu" hidden><button type="button" id="export-json">Backup file (JSON)</button><button type="button" id="export-csv">Spreadsheet (CSV)</button></span>
     </span>
   </div>
 </header>
 <main>
   <div id="tabrow">
-    <div id="tabs" role="tablist"></div>
+    <div id="tabs" role="group" aria-label="Categories"></div>
     <div id="tabright">
       <span id="notice" hidden></span>
       <span id="ai-prompt" hidden></span>
