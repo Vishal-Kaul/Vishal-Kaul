@@ -121,6 +121,9 @@ main { padding: 20px 40px 40px; }
 .c-cat { color: var(--color-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-visits { font: 400 12px/16px "DM Mono", ui-monospace, monospace; color: var(--color-ink); }
 
+.row.nomatch { display: block; height: auto; padding: 13px 20px; color: var(--color-ink-2); }
+.row.nomatch > div { padding: 0; overflow-wrap: anywhere; }
+
 .row.selected { background: var(--color-accent-tint); }
 .row.body:hover:not(.selected):not(.editing) { background: var(--color-row-hover); }
 .row.body:hover:not(.editing) .c-cat, .row.body:hover:not(.editing) .c-visits { visibility: hidden; }

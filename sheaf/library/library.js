@@ -98,7 +98,11 @@ function render() {
   const focusKey = focused?.closest(".row")?.dataset.key;
   const editor = editingKey === null ? null : rowNode(editingKey);
   const at = editor?.classList.contains("editing") ? result.rows.findIndex((r) => r.key === editingKey) : -1;
-  if (at < 0) {
+  const query = state.search.trim();
+  if (query && result.total === 0) {
+    $("tbody").replaceChildren(el("div", { class: "row nomatch", role: "row" },
+      el("div", { role: "cell", text: `No saved sites match “${query}”` })));
+  } else if (at < 0) {
     $("tbody").replaceChildren(...result.rows.map(rowFor));
   } else {
     for (const n of [...$("tbody").children]) if (n !== editor) n.remove();
@@ -330,9 +334,12 @@ function resetView() {
   editingKey = null;
 }
 function setTab(t) { state.tab = t; resetView(); render(); }
+// First click sorts, second reverses, third goes back to newest first.
 function setSort(key) {
-  if (state.sortKey === key) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
-  else { state.sortKey = key; state.sortDir = key === "visits" || key === "savedAt" ? "desc" : "asc"; }
+  const first = key === "visits" ? "desc" : "asc";
+  if (state.sortKey !== key) { state.sortKey = key; state.sortDir = first; }
+  else if (state.sortDir === first) state.sortDir = first === "asc" ? "desc" : "asc";
+  else { state.sortKey = "savedAt"; state.sortDir = "desc"; }
   state.page = 1;
   lastClicked = null;
   render();
@@ -411,6 +418,14 @@ async function doUndo() {
 }
 
 $("search").addEventListener("input", (e) => { state.search = e.target.value; resetView(); render(); });
+$("search").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !e.target.value) return;
+  e.preventDefault();
+  e.target.value = "";
+  state.search = "";
+  resetView();
+  render();
+});
 $("prev").addEventListener("click", () => { state.page--; selection.clear(); lastClicked = null; render(); });
 $("next").addEventListener("click", () => { state.page++; selection.clear(); lastClicked = null; render(); });
 $("import").addEventListener("click", (e) => { e.preventDefault(); $("import-file").click(); });

@@ -486,3 +486,69 @@ test("a notice timing out does not throw away what is being typed", async () => 
   assert.equal((await stored("a")).name, "Still typing");
   await page.close();
 });
+
+// --- S7 / S8: sorting and searching ------------------------------------------------
+const names = (page) => page.locator(".row.body .c-name").allInnerTexts();
+const headers = (page) => page.locator("#thead .hcell").allInnerTexts();
+
+test("a third click on a sorted header goes back to newest first", async () => {
+  await seed(env.worker, editRows.map((r, i) => ({ ...r, visits: [5, 9, 1][i] })));
+  const page = await openLibrary();
+  await page.locator("#search").fill("edit-");
+  const newestFirst = await names(page);
+  assert.deepEqual(newestFirst, ["Edit A", "Edit B", "Edit C"]);
+
+  const site = page.locator("#thead .c-name .hcell");
+  await site.click();
+  assert.deepEqual(await headers(page), ["Site ↑", "Link", "Category", "Visits"]);
+  await site.click();
+  assert.deepEqual(await headers(page), ["Site ↓", "Link", "Category", "Visits"]);
+  assert.deepEqual(await names(page), ["Edit C", "Edit B", "Edit A"]);
+  await site.click();
+  assert.deepEqual(await headers(page), ["Site", "Link", "Category", "Visits"]);
+  assert.deepEqual(await names(page), newestFirst);
+
+  const visits = page.locator("#thead .c-visits .hcell");
+  await visits.click();
+  assert.deepEqual(await names(page), ["Edit B", "Edit A", "Edit C"]);
+  await visits.click();
+  assert.deepEqual(await names(page), ["Edit C", "Edit A", "Edit B"]);
+  await visits.click();
+  assert.deepEqual(await headers(page), ["Site", "Link", "Category", "Visits"]);
+  assert.deepEqual(await names(page), newestFirst);
+  await page.close();
+});
+
+test("hovering a row tells when it was saved", async () => {
+  const page = await openLibrary();
+  await page.locator("#search").fill("edit-a");
+  const savedAt = (await stored("a")).savedAt;
+  const expected = await page.evaluate((t) => "Saved " + new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }), savedAt);
+  assert.equal(await page.locator(rowSel("a")).getAttribute("title"), expected);
+  await page.close();
+});
+
+test("a search with no results says so in plain text, and Esc clears the search", async () => {
+  const page = await openLibrary();
+  assert.equal(await page.locator(".nomatch").count(), 0);
+  const query = '<img src=x onerror="window.__xss=1"> zzz';
+  await page.locator("#search").fill(query);
+  assert.equal(await page.locator(".row.body").count(), 0);
+  assert.equal(await page.locator("#table .nomatch").innerText(), `No saved sites match “${query}”`);
+  assert.equal(await page.locator(".nomatch img").count(), 0);
+  assert.equal(await page.evaluate(() => window.__xss), undefined);
+
+  await page.locator("#search").press("Escape");
+  assert.equal(await page.locator("#search").inputValue(), "");
+  assert.equal(await page.locator(".nomatch").count(), 0);
+  assert.ok((await page.locator(".row.body").count()) > 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "search");
+
+  // An empty tab without a search stays empty: no hint.
+  await page.locator("#search").fill("edit-");
+  await page.locator('.tab[data-tab="Portfolio"]').click();
+  assert.equal(await page.locator(".row.body").count(), 0);
+  assert.equal(await page.locator(".nomatch").innerText(), "No saved sites match “edit-”");
+  await page.locator("#search").press("Escape");
+  await page.close();
+});

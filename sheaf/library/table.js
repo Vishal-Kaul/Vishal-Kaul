@@ -55,10 +55,12 @@ export function renderHead(root, { sortKey, sortDir, selection, pageKeys, total,
   }
 }
 
+const longDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
 export function renderRow(rec, { selected, editing, handlers }) {
   const row = el("div", {
     class: "row body" + (selected ? " selected" : "") + (editing ? " editing" : ""),
-    role: "row", "data-key": rec.key,
+    role: "row", "data-key": rec.key, title: `Saved ${longDate(rec.savedAt)}`,
   });
   row.append(el("div", { class: "c-check" },
     checkbox(selected ? "true" : "false", (e) => handlers.toggle(rec.key, e.shiftKey), `Select ${rec.name}`)));
