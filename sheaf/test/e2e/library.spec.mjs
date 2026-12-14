@@ -62,8 +62,8 @@ test("edit in place saves category via Enter and Esc cancels; search and tabs fi
   await page.locator('.row.body[data-key$="figma.com/"]').hover();
   await page.locator('.row.body[data-key$="figma.com/"] .edit').click();
   await page.locator(".edit-name").fill("Figma Design");
+  await page.locator(".edit-cat").focus();
   await page.locator(".edit-cat").selectOption("Other|Inspiration");
-  await page.locator(".edit-name").press("Enter");
   await page.waitForFunction(() => document.querySelector(".edit-name") === null);
   const rec = (await allRecords(worker)).find((r) => r.name === "Figma Design");
   assert.equal(rec.category, "Other");
@@ -334,5 +334,155 @@ test("Export offers the backup file first and the spreadsheet has every column",
   const text = fs.readFileSync(await download.path(), "utf8");
   assert.equal(text.split("\r\n")[0], "name,url,category,subcategory,visits,saved_at,category_source,last_visited_at,updated_at");
   assert.equal(text.trim().split("\r\n").length - 1, (await allRecords(env.worker)).length);
+  await page.close();
+});
+
+// --- S1: editing behaves like a spreadsheet cell ---------------------------------
+const editRows = ["a", "b", "c"].map((x) => ({
+  url: `https://edit-${x}.example.com/`, name: `Edit ${x.toUpperCase()}`,
+  category: "Blog", subcategory: "Design", categorySource: "rules",
+}));
+const rowSel = (x) => `.row.body[data-key="https://edit-${x}.example.com/"]`;
+const openEditing = async (x) => {
+  await seed(env.worker, editRows);
+  const page = await openLibrary();
+  await page.locator("#search").fill("edit-");
+  await page.evaluate(() => {
+    window.__writes = 0;
+    chrome.storage.onChanged.addListener((c) => { if (Object.keys(c).some((k) => k.startsWith("page:"))) window.__writes++; });
+  });
+  await startEdit(page, x);
+  return page;
+};
+const startEdit = async (page, x) => {
+  await page.locator(rowSel(x)).hover();
+  await page.locator(`${rowSel(x)} .pill .edit`).click();
+  await page.locator(`${rowSel(x)} .edit-name`).waitFor();
+};
+const stored = async (x) => (await allRecords(env.worker)).find((r) => r.key === `https://edit-${x}.example.com/`);
+const settled = (page) => page.waitForTimeout(400);
+
+test("clicking away from an edit saves it and leaves edit mode", async () => {
+  const page = await openEditing("a");
+  await page.locator(".edit-name").fill("Renamed by blur");
+  await page.locator("#product-name").click();
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await page.locator(rowSel("a")).getByText("Renamed by blur").waitFor();
+  await settled(page);
+  assert.equal((await stored("a")).name, "Renamed by blur");
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  await page.close();
+});
+
+test("picking a category saves at once, together with the typed name", async () => {
+  const page = await openEditing("a");
+  await page.locator(".edit-name").fill("Picked");
+  await page.locator(".edit-cat").focus();
+  await page.locator(".edit-cat").selectOption("Product|AI tool");
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  const rec = await stored("a");
+  assert.deepEqual([rec.name, rec.category, rec.subcategory, rec.categorySource], ["Picked", "Product", "AI tool", "user"]);
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  await page.close();
+});
+
+test("Enter saves exactly once and Esc writes nothing", async () => {
+  const page = await openEditing("b");
+  await page.locator(".edit-name").fill("Entered");
+  await page.locator(".edit-name").press("Enter");
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  assert.equal((await stored("b")).name, "Entered");
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  // Focus stays on the row, so the keyboard can carry on from there.
+  assert.equal(await page.evaluate(() => document.activeElement.closest(".row")?.dataset.key), "https://edit-b.example.com/");
+
+  await startEdit(page, "b");
+  await page.locator(".edit-name").fill("Escaped");
+  await page.locator(".edit-name").press("Escape");
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  assert.equal((await stored("b")).name, "Entered");
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  await page.close();
+});
+
+test("leaving an edit without changing anything writes nothing", async () => {
+  const page = await openEditing("c");
+  const before = await stored("c");
+  await page.locator("#product-name").click();
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  assert.deepEqual(await stored("c"), before);
+  assert.equal(await page.evaluate(() => window.__writes), 0);
+  await page.close();
+});
+
+test("the category list can be walked with the arrow keys before Enter saves", async () => {
+  const page = await openEditing("c");
+  await page.locator(".edit-cat").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.locator(".edit-cat").count(), 1);
+  assert.equal(await page.locator(".edit-cat").inputValue(), "Blog|Engineering");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".edit-cat") === null);
+  await settled(page);
+  assert.equal((await stored("c")).subcategory, "Engineering");
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  await page.close();
+});
+
+test("a slow click on another row while editing saves the edit and still does its job", async () => {
+  const page = await openEditing("a");
+  await page.locator(".edit-name").fill("Kept");
+  // Delete on row C: press, hold while the save lands, release.
+  await page.locator(rowSel("c")).hover();
+  const del = await page.locator(`${rowSel("c")} .pill .delete`).boundingBox();
+  await page.mouse.move(del.x + del.width / 2, del.y + del.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(350);
+  await page.mouse.up();
+  await page.waitForFunction((sel) => !document.querySelector(sel), rowSel("c"));
+  assert.equal((await stored("a")).name, "Kept");
+  assert.equal(await stored("c"), undefined);
+  await page.locator("#undo").click();
+  await page.waitForSelector(rowSel("c"));
+
+  // Edit on row B while row A is being edited: A is saved, B opens and keeps what is typed.
+  await startEdit(page, "a");
+  await page.locator(".edit-name").fill("Kept again");
+  await page.locator(rowSel("b")).hover();
+  const edit = await page.locator(`${rowSel("b")} .pill .edit`).boundingBox();
+  await page.mouse.move(edit.x + edit.width / 2, edit.y + edit.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(350);
+  await page.mouse.up();
+  await page.locator(`${rowSel("b")} .edit-name`).waitFor();
+  await page.keyboard.type(" typed");
+  await settled(page);
+  assert.equal((await stored("a")).name, "Kept again");
+  assert.equal(await page.locator(".edit-name").count(), 1);
+  assert.match(await page.locator(`${rowSel("b")} .edit-name`).inputValue(), / typed$/);
+  assert.equal(await page.evaluate(() => document.activeElement.className), "edit-name");
+  await page.locator(".edit-name").press("Escape");
+  await page.close();
+});
+
+test("a notice timing out does not throw away what is being typed", async () => {
+  const page = await openEditing("a");
+  await page.locator(".edit-name").press("Escape");
+  await importFile(page, "notes.csv", "hello,world\r\n"); // a notice that expires in 5 s
+  await notice(page, /^No links found/);
+  await startEdit(page, "a");
+  await page.locator(".edit-name").fill("Still typing");
+  await page.waitForFunction(() => document.getElementById("notice").hidden, null, { timeout: 8000 });
+  assert.equal(await page.locator(".edit-name").inputValue(), "Still typing");
+  assert.equal(await page.evaluate(() => document.activeElement.className), "edit-name");
+  assert.equal(await page.evaluate(() => window.__writes), 0);
+  await page.locator(".edit-name").press("Enter");
+  await settled(page);
+  assert.equal((await stored("a")).name, "Still typing");
   await page.close();
 });

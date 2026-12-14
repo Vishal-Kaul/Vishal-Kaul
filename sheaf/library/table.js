@@ -76,18 +76,38 @@ export function renderRow(rec, { selected, editing, handlers }) {
     }
     const cur = `${rec.category}|${rec.subcategory}`;
     select.value = isValid(rec.category, rec.subcategory) ? cur : `${MAIN[0]}|${SUBS[MAIN[0]][0]}`;
+    // Behaves like a spreadsheet cell: Enter, leaving the row or picking a category
+    // saves; Esc cancels. `done` makes sure exactly one of them wins.
+    const initialCat = select.value;
+    let done = false;
+    let arrowing = false; // the list is being walked with the keyboard: wait for Enter or blur
+    const finish = (how, opts) => {
+      if (done) return;
+      done = true;
+      if (how === "cancel") { handlers.cancelEdit(rec.key); return; }
+      const [category, subcategory] = select.value.split("|");
+      const cat = select.value === initialCat ? {} : { category, subcategory };
+      handlers.saveEdit(rec.key, { name: input.value.trim() || rec.name, ...cat }, opts);
+    };
     const onKey = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        const [category, subcategory] = select.value.split("|");
-        handlers.saveEdit(rec.key, { name: input.value.trim() || rec.name, category, subcategory });
+        finish("save", { refocus: true });
       } else if (e.key === "Escape") {
         e.preventDefault();
-        handlers.cancelEdit();
+        e.stopPropagation();
+        finish("cancel");
       }
     };
     input.addEventListener("keydown", onKey);
-    select.addEventListener("keydown", onKey);
+    select.addEventListener("keydown", (e) => { arrowing = true; onKey(e); });
+    select.addEventListener("pointerdown", () => { arrowing = false; });
+    select.addEventListener("change", () => { if (!arrowing) finish("save"); });
+    row.addEventListener("focusout", (e) => {
+      if (e.relatedTarget === input || e.relatedTarget === select) return;
+      // Chrome also fires this while a redraw is removing the row: let that finish first.
+      queueMicrotask(() => finish("save"));
+    });
     nameCell.append(input);
     catCell.append(select);
   } else {

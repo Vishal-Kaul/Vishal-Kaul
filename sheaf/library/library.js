@@ -92,25 +92,26 @@ function render() {
     },
   });
 
-  const handlers = {
-    toggle(key, shift) {
-      if (shift && lastClicked && lastClicked !== key && pageKeys.includes(lastClicked)) selection.range(lastClicked, key, pageKeys);
-      else selection.toggle(key);
-      lastClicked = key;
-      render();
-    },
-    copy: async (rec, btn) => {
-      try { await navigator.clipboard.writeText(rec.url); btn.textContent = "Copied"; }
-      catch { btn.textContent = "Copy failed"; }
-      setTimeout(() => { btn.textContent = "Copy link"; }, 1200);
-    },
-    edit(key) { editingKey = key; render(); const i = document.querySelector(".edit-name"); i?.focus(); i?.select(); },
-    cancelEdit() { editingKey = null; load(); },
-    saveEdit,
-    remove: (key) => deleteKeys([key]),
-  };
-  $("tbody").replaceChildren(...result.rows.map((r) =>
-    renderRow(r, { selected: selection.has(r.key), editing: editingKey === r.key, handlers })));
+  // A row that is being edited is never rebuilt by a redraw it did not ask for
+  // (a notice timing out, an import finishing): what was typed stays, with its focus.
+  const focused = $("tbody").contains(document.activeElement) ? document.activeElement : null;
+  const focusKey = focused?.closest(".row")?.dataset.key;
+  const editor = editingKey === null ? null : rowNode(editingKey);
+  const at = editor?.classList.contains("editing") ? result.rows.findIndex((r) => r.key === editingKey) : -1;
+  if (at < 0) {
+    $("tbody").replaceChildren(...result.rows.map(rowFor));
+  } else {
+    for (const n of [...$("tbody").children]) if (n !== editor) n.remove();
+    editor.before(...result.rows.slice(0, at).map(rowFor));
+    editor.after(...result.rows.slice(at + 1).map(rowFor));
+  }
+  // Rebuilding the rows must not drop keyboard focus back to the top of the page.
+  if (focusKey && !$("tbody").contains(document.activeElement)) {
+    const row = rowNode(focusKey);
+    const again = focused.classList[0] ? row?.querySelector(`.${focused.classList[0]}`) : row?.querySelector(".c-link a");
+    again?.focus();
+    if (row && !row.contains(document.activeElement)) focusRow(focusKey);
+  }
   document.title = PRODUCT_NAME;
 }
 
@@ -124,6 +125,58 @@ function backupStatus() {
   if (nextBackupAt == null) return "";
   const days = Math.ceil((nextBackupAt - Date.now()) / DAY_MS);
   return days <= 0 ? "first backup today" : `first backup in ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+const rowHandlers = {
+  toggle(key, shift) {
+    const pageKeys = result.rows.map((r) => r.key);
+    if (shift && lastClicked && lastClicked !== key && pageKeys.includes(lastClicked)) selection.range(lastClicked, key, pageKeys);
+    else selection.toggle(key);
+    lastClicked = key;
+    render();
+  },
+  copy: async (rec, btn) => {
+    try { await navigator.clipboard.writeText(rec.url); btn.textContent = "Copied"; }
+    catch { btn.textContent = "Copy failed"; }
+    setTimeout(() => { btn.textContent = "Copy link"; }, 1200);
+  },
+  edit(key) { editingKey = key; swapRow(key); const i = document.querySelector(".edit-name"); i?.focus(); i?.select(); },
+  async cancelEdit(key) { editingKey = null; await load(); focusRow(key); },
+  saveEdit,
+  remove: (key) => deleteKeys([key]),
+};
+const rowFor = (r) => renderRow(r, { selected: selection.has(r.key), editing: editingKey === r.key, handlers: rowHandlers });
+const rowNode = (key) => [...$("tbody").children].find((n) => n.dataset.key === key);
+// Redraws one row and leaves the others alone, so a click that is already under way
+// on another row still lands on the element it started on.
+function swapRow(key) {
+  const rec = records.find((r) => r.key === key);
+  const node = rowNode(key);
+  if (rec && node) node.replaceWith(rowFor(rec));
+}
+const focusRow = (key) => rowNode(key)?.querySelector(".cb")?.focus();
+
+// A full redraw between mouse-down and mouse-up would swallow the click, so redraws
+// that nobody asked for (after a save, after a storage event) wait for the button to come up.
+let pointerDown = false;
+let pointerWaiters = [];
+function pointerReleased() {
+  pointerDown = false;
+  const waiting = pointerWaiters;
+  pointerWaiters = [];
+  setTimeout(() => waiting.forEach((w) => w()), 0); // after the click event itself
+}
+document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+document.addEventListener("pointerup", pointerReleased, true);
+document.addEventListener("pointercancel", pointerReleased, true);
+window.addEventListener("blur", pointerReleased);
+const pointerIdle = () => (pointerDown
+  ? Promise.race([new Promise((r) => pointerWaiters.push(r)), new Promise((r) => setTimeout(r, 1500))])
+  : Promise.resolve());
+// Reloads from storage unless a row is being edited (the edit reloads when it ends).
+async function reloadWhenIdle() {
+  await pointerIdle();
+  if (editingKey === null) await load();
 }
 
 function renderBackup() {
@@ -285,16 +338,25 @@ function setSort(key) {
   render();
 }
 
-async function saveEdit(key, { name, category, subcategory }) {
+async function saveEdit(key, edit, { refocus = false } = {}) {
   editingKey = null;
-  // Re-read inside the queue: visits or AI re-files may have landed while editing.
-  await enqueue(async () => {
+  const shown = records.find((r) => r.key === key);
+  const differs = (r) => edit.name !== r.name || (edit.category !== undefined && (edit.category !== r.category || edit.subcategory !== r.subcategory));
+  const changed = !!shown && differs(shown);
+  // Show the result at once; storage follows.
+  if (changed) Object.assign(shown, applyEdit(shown, edit, Date.now()));
+  swapRow(key);
+  if (refocus) focusRow(key);
+  if (changed) {
     try {
-      const cur = await store.get(key);
-      if (cur) await store.put(applyEdit(cur, { name, category, subcategory }, Date.now()));
+      // Re-read inside the queue: visits or AI re-files may have landed while editing.
+      await enqueue(async () => {
+        const cur = await store.get(key);
+        if (cur && differs(cur)) await store.put(applyEdit(cur, edit, Date.now()));
+      });
     } catch (e) { console.error(e); showFlash("Couldn't save that change"); }
-  });
-  await load();
+  }
+  await reloadWhenIdle();
 }
 
 const expireUndo = (u) => setTimeout(() => { if (undo === u) { undo = null; render(); } }, UNDO_MS);
@@ -370,9 +432,7 @@ let reloadTimer = null;
 chrome.storage.onChanged.addListener((_changes, area) => {
   if (area !== "local") return;
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => {
-    if (editingKey === null) { load(); loadMeta(); }
-  }, 150);
+  reloadTimer = setTimeout(() => { reloadWhenIdle(); loadMeta(); }, 150);
 });
 
 $("product-name").textContent = PRODUCT_NAME;
