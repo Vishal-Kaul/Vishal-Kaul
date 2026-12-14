@@ -43,7 +43,7 @@ async function load() {
 function render() {
   result = runQuery(records, state);
   state.page = result.page;
-  $("search").placeholder = `Search ${records.length} saved ${records.length === 1 ? "site" : "sites"}`;
+  $("search").placeholder = !records.length ? "Search saved sites" : `Search ${records.length} saved ${records.length === 1 ? "site" : "sites"}`;
 
   // Tabs are built once and then updated, so a pressed tab keeps focus and its place.
   const tabs = $("tabs");
@@ -84,11 +84,16 @@ function render() {
   } else if (flash) {
     notice.replaceChildren(flash.text);
   }
+  // Beside the tabs a long notice is cut short: the whole of it is in its tooltip.
+  if (flash && !undo) notice.title = flash.text;
+  else notice.removeAttribute("title");
   renderBackup();
 
   renderAiPrompt();
 
   const pageKeys = result.rows.map((r) => r.key);
+  // The header row is rebuilt: remember which of its controls had the keyboard.
+  const headFocus = $("thead").contains(document.activeElement) ? controlPath(document.activeElement) : null;
   renderHead($("thead"), {
     sortKey: state.sortKey, sortDir: state.sortDir, selection, pageKeys, total: result.total,
     handlers: {
@@ -105,16 +110,21 @@ function render() {
     },
   });
 
+  if (headFocus) ($("thead").querySelector(headFocus) ?? $("thead").querySelector(".cb")).focus();
+
   // A row that is being edited is never rebuilt by a redraw it did not ask for
   // (a notice timing out, an import finishing): what was typed stays, with its focus.
   const focused = $("tbody").contains(document.activeElement) ? document.activeElement : null;
   const focusKey = focused?.closest(".row")?.dataset.key;
+  const focusAt = focusKey ? [...$("tbody").children].findIndex((n) => n.dataset.key === focusKey) : -1;
   const editor = editingKey === null ? null : rowNode(editingKey);
   const at = editor?.classList.contains("editing") ? result.rows.findIndex((r) => r.key === editingKey) : -1;
   const query = state.search.trim();
   if (query && result.total === 0) {
+    // On a category tab the search may still match elsewhere: say which sites were looked at.
+    const what = result.counts.All === 0 ? "saved" : state.tab;
     $("tbody").replaceChildren(el("div", { class: "row nomatch", role: "row" },
-      el("div", { role: "cell", text: `No saved sites match “${query}”` })));
+      el("div", { role: "cell", text: `No ${what} sites match “${query}”` })));
   } else if (at < 0) {
     $("tbody").replaceChildren(...result.rows.map(rowFor));
   } else {
@@ -125,10 +135,12 @@ function render() {
   // Rebuilding the rows must not drop keyboard focus back to the top of the page.
   if (focusKey && !$("tbody").contains(document.activeElement)) {
     const row = rowNode(focusKey);
-    const again = focused.classList[0] ? row?.querySelector(`.${focused.classList[0]}`) : row?.querySelector(".c-link a");
-    again?.focus();
+    row?.querySelector(controlPath(focused))?.focus();
     if (row && !row.contains(document.activeElement)) focusRow(focusKey);
+    // The row is gone (deleted): the row that took its place gets the focus, or Undo.
+    if (!row) ($("tbody").children[Math.min(focusAt, result.rows.length - 1)]?.querySelector(".cb") ?? $("undo"))?.focus();
   }
+  markTabOverflow();
   document.title = PRODUCT_NAME;
 }
 
@@ -162,6 +174,17 @@ const rowHandlers = {
   saveEdit,
   remove: (key) => deleteKeys([key]),
 };
+// Finds the same control again after its row (or the header row) has been rebuilt.
+function controlPath(node) {
+  const cell = node.closest(".row > div")?.classList[0];
+  if (node.classList[0]) return `.${cell} .${node.classList[0]}`;
+  return node.closest(".c-link") ? ".c-link a" : `.${cell} ${node.tagName.toLowerCase()}`;
+}
+// The tab row scrolls sideways when it cannot fit: a fade on the right says there is more.
+function markTabOverflow() {
+  const t = $("tabs");
+  t.classList.toggle("more", t.scrollLeft + t.clientWidth < t.scrollWidth - 1);
+}
 const rowFor = (r) => renderRow(r, { selected: selection.has(r.key), editing: editingKey === r.key, handlers: rowHandlers });
 const rowNode = (key) => [...$("tbody").children].find((n) => n.dataset.key === key);
 // Redraws one row and leaves the others alone, so a click that is already under way
@@ -169,7 +192,12 @@ const rowNode = (key) => [...$("tbody").children].find((n) => n.dataset.key === 
 function swapRow(key) {
   const rec = records.find((r) => r.key === key);
   const node = rowNode(key);
-  if (rec && node) node.replaceWith(rowFor(rec));
+  if (!rec || !node) return;
+  // Keyboard focus inside the row stays in the row.
+  const had = node.contains(document.activeElement) ? controlPath(document.activeElement) : null;
+  const next = rowFor(rec);
+  node.replaceWith(next);
+  if (had) (next.querySelector(had) ?? next.querySelector(".cb")).focus();
 }
 const focusRow = (key) => rowNode(key)?.querySelector(".cb")?.focus();
 
@@ -258,7 +286,7 @@ async function doImport(file) {
   try {
     out = await enqueue(async () => {
       const existing = await store.all();
-      const merged = mergeImport(existing, incoming.records, now);
+      const merged = mergeImport(existing, incoming.records, now, incoming.edits);
       const byKey = new Map(existing.map((r) => [r.key, r]));
       await store.putMany(merged.records.filter((r) => JSON.stringify(byKey.get(r.key)) !== JSON.stringify(r)));
       return merged;
@@ -462,6 +490,8 @@ $("search").addEventListener("keydown", (e) => {
   resetView();
   render();
 });
+$("tabs").addEventListener("scroll", markTabOverflow, { passive: true });
+window.addEventListener("resize", markTabOverflow);
 $("prev").addEventListener("click", () => turnPage(-1));
 $("next").addEventListener("click", () => turnPage(1));
 $("prev-bottom").addEventListener("click", () => turnPage(-1, true));

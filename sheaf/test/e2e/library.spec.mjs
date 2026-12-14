@@ -548,7 +548,7 @@ test("a search with no results says so in plain text, and Esc clears the search"
   await page.locator("#search").fill("edit-");
   await page.locator('.tab[data-tab="Portfolio"]').click();
   assert.equal(await page.locator(".row.body").count(), 0);
-  assert.equal(await page.locator(".nomatch").innerText(), "No saved sites match “edit-”");
+  assert.equal(await page.locator(".nomatch").innerText(), "No Portfolio sites match “edit-”");
   await page.locator("#search").press("Escape");
   await page.close();
 });
@@ -623,5 +623,146 @@ test("right-to-left names and non-English links read correctly", async () => {
   await row.locator(".pill .edit").click();
   assert.equal(await page.locator(".edit-name").getAttribute("dir"), "auto");
   await page.locator(".edit-name").press("Escape");
+  await page.close();
+});
+
+// --- repairs after review --------------------------------------------------------
+const active = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  return a === document.body ? "body" : `${a.closest("[data-key]")?.dataset.key.match(/edit-(\w)/)?.[1] ?? a.closest("[id]")?.id}:${a.className || a.tagName.toLowerCase()}`;
+});
+
+test("Tab moves from the name to the category list without closing the editor", async () => {
+  const page = await openEditing("b");
+  await page.locator(".edit-name").fill("Tabbed");
+  await page.keyboard.press("Tab");
+  assert.equal(await active(page), "b:edit-cat");
+  assert.equal(await page.locator(".row.editing").count(), 1);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(page), "b:edit-name");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
+  const picked = (await page.locator(".edit-cat").inputValue()).split("|")[1];
+  assert.notEqual(picked, (await stored("b")).subcategory);
+  // Tab out of the row saves both, and focus carries on to the next row
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  assert.equal(await active(page), "c:cb");
+  const rec = await stored("b");
+  assert.deepEqual([rec.name, rec.subcategory], ["Tabbed", picked]);
+  assert.equal(await page.evaluate(() => window.__writes), 1);
+  await page.close();
+});
+
+test("Shift+Tab out of an edit saves it and keeps focus on the row", async () => {
+  const page = await openEditing("b");
+  await page.locator(".edit-name").fill("Back-tabbed");
+  await page.keyboard.press("Shift+Tab");
+  await page.waitForFunction(() => document.querySelector(".edit-name") === null);
+  await settled(page);
+  assert.equal(await active(page), "b:cb");
+  assert.equal((await stored("b")).name, "Back-tabbed");
+  await page.close();
+});
+
+test("keyboard focus stays put after the header checkbox, a sort header and a row's Delete", async () => {
+  await seed(env.worker, editRows);
+  const page = await openLibrary();
+  await page.locator("#search").fill("edit-");
+  await page.locator("#thead .cb").focus();
+  await page.keyboard.press("Space");
+  assert.equal(await page.locator(".bulk").count(), 1);
+  assert.equal(await active(page), "thead:cb");
+  await page.keyboard.press("Space");
+  assert.equal(await active(page), "thead:cb");
+
+  await page.locator("#thead .c-name .hcell").focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.closest(".c-name") && document.activeElement.className), "hcell sorted");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest("#thead .c-name")), true);
+
+  // rows are a, b, c (newest first): deleting b hands focus to the row that takes its place
+  await page.locator(`${rowSel("b")} .cb`).focus();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+  assert.equal(await active(page), "b:delete");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction((sel) => !document.querySelector(sel), rowSel("b"));
+  assert.equal(await active(page), "c:cb");
+  await page.locator("#undo").click();
+  await page.waitForFunction((sel) => !!document.querySelector(sel), rowSel("b"));
+  await page.close();
+});
+
+test("a search that matches under another tab does not claim nothing matches", async () => {
+  await seed(env.worker, editRows);
+  const page = await openLibrary();
+  await page.locator('.tab[data-tab="Portfolio"]').click();
+  await page.locator("#search").fill("edit-a");
+  assert.equal(await page.locator('.tab[data-tab="All"] .count').innerText(), "1");
+  assert.equal(await page.locator(".nomatch").innerText(), "No Portfolio sites match “edit-a”");
+  await page.locator("#search").fill("zzzz-nothing");
+  assert.equal(await page.locator(".nomatch").innerText(), "No saved sites match “zzzz-nothing”");
+  await page.close();
+});
+
+test("a name and a category changed in the exported spreadsheet come back in", async () => {
+  await seed(env.worker, editRows);
+  const page = await openLibrary();
+  await page.locator("#export").click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-csv").click()]);
+  const fs = await import("node:fs");
+  const csv = fs.readFileSync(await download.path(), "utf8");
+  assert.ok(csv.includes("Edit A,https://edit-a.example.com/,Blog,Design,"));
+  const total = (await allRecords(env.worker)).length;
+  await importFile(page, "edited.csv", csv.replace("Edit A,https://edit-a.example.com/,Blog,Design,", "Edit A renamed,https://edit-a.example.com/,Product,AI tool,"));
+  await notice(page, /^Imported 0 new · 1 updated$/);
+  const rec = await stored("a");
+  assert.deepEqual([rec.name, rec.category, rec.subcategory, rec.categorySource], ["Edit A renamed", "Product", "AI tool", "user"]);
+  assert.equal((await allRecords(env.worker)).length, total);
+  assert.equal(await page.locator(`${rowSel("a")} .c-name`).innerText(), "Edit A renamed");
+  await page.close();
+});
+
+test("pages saved under the older key form are found again, and their own export does not duplicate them", async () => {
+  const { worker } = env;
+  // exactly as the version before hash routes and ref= were part of the key stored them
+  await worker.evaluate(async () => {
+    const mk = (url, key, visits) => ({ ...self.__sheaf.newRecord({ url, name: "Old " + key, category: "Product", subcategory: "Dev tool", categorySource: "user" }, Date.now()), key, visits });
+    await self.__sheaf.store.putMany([
+      mk("https://old.example.com/repo?ref=producthunt", "https://old.example.com/repo", 9),
+      mk("https://old.example.com/app#/projects/alpha", "https://old.example.com/app", 4),
+    ]);
+  });
+  assert.equal(await worker.evaluate(() => self.__sheaf.rekeyStored()), 2);
+  const old = (await allRecords(worker)).filter((r) => r.url.includes("old.example.com"));
+  assert.deepEqual(old.map((r) => [r.key, r.visits]).sort(), [
+    ["https://old.example.com/app#/projects/alpha", 4], ["https://old.example.com/repo?ref=producthunt", 9],
+  ]);
+
+  const total = (await allRecords(worker)).length;
+  const page = await openLibrary();
+  await page.locator("#export").click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-json").click()]);
+  const fs = await import("node:fs");
+  await importFile(page, "backup.json", fs.readFileSync(await download.path(), "utf8"));
+  await notice(page, /^Imported 0 new · 0 updated$/);
+  assert.equal((await allRecords(worker)).length, total);
+  await page.close();
+});
+
+test("an empty library: plain search prompt, and nothing to tick", async () => {
+  const { worker } = env;
+  const all = await allRecords(worker);
+  await worker.evaluate(async () => self.__sheaf.store.remove((await self.__sheaf.store.all()).map((r) => r.key)));
+  const page = await openLibrary();
+  assert.equal(await page.locator("#search").getAttribute("placeholder"), "Search saved sites");
+  assert.equal(await page.locator("#thead .cb").isDisabled(), true);
+  await worker.evaluate((recs) => self.__sheaf.store.putMany(recs), all);
+  await page.waitForFunction(() => document.querySelectorAll(".row.body").length > 0);
+  assert.match(await page.locator("#search").getAttribute("placeholder"), /^Search \d+ saved sites$/);
+  assert.equal(await page.locator("#thead .cb").isDisabled(), false);
   await page.close();
 });

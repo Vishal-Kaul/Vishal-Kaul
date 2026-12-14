@@ -319,3 +319,169 @@ test("popup carries the logo mark and the product name", async () => {
   await popup.close();
   await site.close();
 });
+
+// --- repairs after review --------------------------------------------------------
+const clipped = (page) => page.evaluate(() => { const t = document.getElementById("tabs"); return t.scrollWidth - t.clientWidth; });
+const flashNotice = async (page) => {
+  const row = page.locator('.row.body[data-key*="example.org/studio"]');
+  await row.hover();
+  await row.locator(".pill .delete").click();
+  await page.waitForSelector("#undo");
+  await page.mouse.move(2, 2);
+};
+const undoNotice = async (page) => {
+  await page.locator("#undo").click();
+  await page.waitForFunction(() => document.getElementById("notice").hidden);
+};
+
+test("every category tab is whole from 721 px up, with or without a notice", async () => {
+  for (const w of [1280, 1024, 961, 960, 900, 800, 768, 721]) {
+    const page = await open(w, 800);
+    assert.equal(await clipped(page), 0, `tabs at ${w}px`);
+    await flashNotice(page);
+    assert.equal(await clipped(page), 0, `tabs at ${w}px with a notice`);
+    assert.equal(await sideways(page), 0);
+    const [tabs, right] = await boxes(page, ["#tabs", "#tabright"]);
+    assert.ok(w <= 960 ? right[1] + right[3] <= tabs[1] + 1 : right[0] >= tabs[0] + tabs[2] - 1, `notice clear of the tabs at ${w}px`);
+    await undoNotice(page);
+    await page.close();
+  }
+});
+
+test("a long notice gives way before the tabs do, and can still be read in full", async () => {
+  const page = await open(1024, 800);
+  const text = "Imported 1,204 new · 318 updated · skipped 46 and then some more words to be sure";
+  await page.evaluate((t) => {
+    const n = document.getElementById("notice");
+    n.hidden = false;
+    n.textContent = t;
+  }, text);
+  assert.equal(await clipped(page), 0);
+  const [n, range] = await boxes(page, ["#notice", "#range"]);
+  assert.ok(n[2] > 60 && n[0] + n[2] <= range[0], "notice is cut short, not the tabs");
+  assert.equal(await sideways(page), 0);
+  await page.close();
+});
+
+test("where the tab row still scrolls, a fade shows there is more", async () => {
+  const page = await open(390, 844);
+  assert.ok((await clipped(page)) > 0);
+  const mask = () => page.locator("#tabs").evaluate((n) => getComputedStyle(n).maskImage);
+  assert.match(await mask(), /gradient/);
+  await page.locator("#tabs").evaluate((n) => { n.scrollLeft = n.scrollWidth; });
+  await page.waitForFunction(() => !document.getElementById("tabs").classList.contains("more"));
+  assert.equal(await mask(), "none");
+  await page.close();
+  const wide = await open(1280, 800);
+  assert.equal(await wide.locator("#tabs").evaluate((n) => getComputedStyle(n).maskImage), "none");
+  await wide.close();
+});
+
+test("switching tabs moves no label, count or dot, not even by half a pixel", async () => {
+  const page = await open(1280, 800);
+  const sel = [".tab .label", ".tab .count", ".tab .dot"];
+  const before = await boxes(page, sel);
+  for (const t of ["Product", "Other"]) {
+    await page.locator(`.tab[data-tab="${t}"]`).click();
+    assert.deepEqual(await boxes(page, sel), before, `tab ${t}`);
+  }
+  await page.close();
+});
+
+test("the second word of the category stays put when its row is edited", async () => {
+  const page = await open(1440, 900);
+  const row = page.locator('.row.body[data-key*="rauno.me"]');
+  const subLeft = await row.locator(".c-cat").evaluate((n) => {
+    const r = document.createRange();
+    r.selectNodeContents(n.lastChild);
+    return r.getBoundingClientRect().left;
+  });
+  const sepWidth = await row.locator(".c-cat .sep").evaluate((n) => { const cs = getComputedStyle(n); return parseFloat(cs.marginLeft) + parseFloat(cs.marginRight); });
+  assert.equal(sepWidth, 0);
+  await row.hover();
+  await row.locator(".pill .edit").click();
+  // the same words in the same face, measured inside the select's text box
+  const inSelect = await row.locator(".edit-cat").evaluate((n) => {
+    const cs = getComputedStyle(n);
+    const probe = document.createElement("span");
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${cs.font}`;
+    probe.textContent = "Portfolio · ";
+    document.body.append(probe);
+    const w = probe.getBoundingClientRect().width;
+    probe.remove();
+    return n.getBoundingClientRect().left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) + w;
+  });
+  assert.ok(Math.abs(inSelect - subLeft) < 0.6, `second word moved ${inSelect - subLeft}px`);
+  assert.equal(await row.locator(".edit-cat").evaluate((n) => getComputedStyle(n).color), "rgb(74, 70, 63)");
+  await page.keyboard.press("Escape");
+  await page.close();
+});
+
+test("between phone and desktop width the row actions do not cut into the link", async () => {
+  for (const w of [721, 768, 800, 880]) {
+    const page = await open(w, 800);
+    const row = page.locator('.row.body[data-key*="example.com/a/really"]');
+    await row.locator(".c-name").hover();
+    const [link, pill] = await boxes(page, ['.row.body[data-key*="example.com/a/really"] .c-link a', '.row.body[data-key*="example.com/a/really"] .pill']);
+    assert.ok(link[0] + link[2] <= pill[0], `link ends at ${link[0] + link[2]}, actions start at ${pill[0]} (${w}px)`);
+    await page.close();
+  }
+});
+
+test("an empty library has a single line under the header row", async () => {
+  await clear();
+  const page = await open();
+  assert.equal(await page.locator("#thead").evaluate((n) => getComputedStyle(n).borderBottomWidth), "0px");
+  await page.close();
+  await seed();
+  const full = await open();
+  assert.equal(await full.locator("#thead").evaluate((n) => getComputedStyle(n).borderBottomWidth), "1px");
+  await full.close();
+});
+
+test("a sort header's focus ring hugs its label, and the whole column still sorts", async () => {
+  const page = await open(1280, 800);
+  await page.locator("#thead .c-link .hcell").focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  const ring = await page.locator("#thead .c-link .hcell span").evaluate((n) => {
+    const cs = getComputedStyle(n);
+    return { style: cs.outlineStyle, width: n.getBoundingClientRect().width, button: getComputedStyle(n.parentElement).outlineStyle };
+  });
+  assert.equal(ring.style, "solid");
+  assert.equal(ring.button, "none");
+  assert.ok(ring.width < 60, `ring is ${ring.width}px wide`);
+  const cell = await page.locator("#thead .c-link").boundingBox();
+  await page.mouse.click(cell.x + cell.width - 30, cell.y + cell.height / 2);
+  assert.equal(await page.locator("#thead .c-link").getAttribute("aria-sort"), "ascending");
+  await page.close();
+});
+
+test("phone width: a selected row's category is readable and the small controls are big enough to tap", async () => {
+  const page = await open(390, 844);
+  const row = page.locator('.row.body[data-key*="figma.com"]');
+  await row.locator(".cb").click();
+  assert.equal(await row.locator(".c-cat").evaluate((n) => getComputedStyle(n).color), "rgb(74, 70, 63)");
+  await page.locator("#thead .cb").click();
+  await page.locator("#thead .cb").click();
+  const hit = (sel) => page.locator(sel).first().evaluate((n) => { const r = n.getBoundingClientRect(); return [r.width, r.height]; });
+  for (const sel of ["#prev", "#next", "#import", "#export"]) assert.ok((await hit(sel))[1] >= 40, `${sel} is ${await hit(sel)}`);
+  assert.ok((await hit(".row.body .c-link a"))[1] >= 28);
+  assert.ok((await hit("#backup-toggle"))[1] >= 40);
+  const [prev, next] = await boxes(page, ["#prev", "#next"]);
+  assert.ok(next[0] - (prev[0] + prev[2]) >= 8, "arrows are set apart");
+  assert.equal(await sideways(page), 0);
+  await row.locator(".c-name").click();
+  assert.ok((await hit('.row.body[data-key*="figma.com"] .pill .edit'))[1] >= 40);
+  await page.close();
+});
+
+test("the faint separators and disabled arrows are still readable", async () => {
+  const page = await open(1280, 800);
+  const color = (sel) => page.locator(sel).first().evaluate((n) => getComputedStyle(n).color);
+  assert.equal(await color(".row.body .c-cat .sep"), "rgb(111, 106, 97)");
+  assert.equal(await color(".hint .plus"), "rgb(111, 106, 97)");
+  assert.equal(await page.locator("#prev").isDisabled(), true);
+  assert.equal(await color("#prev"), "rgb(138, 133, 122)");
+  await page.close();
+});

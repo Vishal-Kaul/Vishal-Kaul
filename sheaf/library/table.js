@@ -14,9 +14,9 @@ export function el(tag, props = {}, children = []) {
   return n;
 }
 
-export function checkbox(state, onClick, ariaLabel) {
+export function checkbox(state, onClick, ariaLabel, disabled = false) {
   return el("button", {
-    type: "button", class: "cb", role: "checkbox", "aria-checked": state, "aria-label": ariaLabel, onclick: onClick,
+    type: "button", class: "cb", role: "checkbox", "aria-checked": state, "aria-label": ariaLabel, onclick: onClick, disabled,
   });
 }
 
@@ -31,7 +31,7 @@ export function renderHead(root, { sortKey, sortDir, selection, pageKeys, total,
   root.replaceChildren();
   const state = selection.headerState(pageKeys);
   const cbState = state === "none" ? "false" : state === "some" ? "mixed" : "true";
-  root.append(el("div", { class: "c-check" }, checkbox(cbState, handlers.headerCheck, "Select page")));
+  root.append(el("div", { class: "c-check" }, checkbox(cbState, handlers.headerCheck, "Select page", pageKeys.length === 0)));
   if (selection.size > 0) {
     const bulk = el("div", { class: "bulk" }, [
       el("span", { text: `${selection.size} selected` }),
@@ -48,11 +48,9 @@ export function renderHead(root, { sortKey, sortDir, selection, pageKeys, total,
     const sorted = sortKey === key;
     const ariaSort = !sorted ? "none" : sortDir === "asc" ? "ascending" : "descending";
     root.append(el("div", { class: cls, role: "columnheader", "aria-sort": ariaSort },
-      el("button", {
-        type: "button", class: "hcell" + (sorted ? " sorted" : ""),
-        text: text + (sorted ? (sortDir === "asc" ? " ↑" : " ↓") : ""),
-        onclick: () => handlers.sort(key),
-      })));
+      // The whole column sorts on a click; the focus ring is drawn round the label alone.
+      el("button", { type: "button", class: "hcell" + (sorted ? " sorted" : ""), onclick: () => handlers.sort(key) },
+        el("span", { text: text + (sorted ? (sortDir === "asc" ? " ↑" : " ↓") : "") }))));
   }
 }
 
@@ -110,7 +108,9 @@ export function renderRow(rec, { selected, editing, handlers }) {
     row.addEventListener("focusout", (e) => {
       if (e.relatedTarget === input || e.relatedTarget === select) return;
       // Chrome also fires this while a redraw is removing the row: let that finish first.
-      queueMicrotask(() => finish("save"));
+      // Focus moving to this row's own checkbox stays on the row once it is redrawn.
+      const within = row.contains(e.relatedTarget);
+      queueMicrotask(() => finish("save", { refocus: within }));
     });
     nameCell.append(input);
     catCell.append(select);
@@ -120,7 +120,10 @@ export function renderRow(rec, { selected, editing, handlers }) {
     // Real text, so it reads and copies as "Portfolio · Designer"; the dot is only styled.
     catCell.append(rec.category, el("span", { class: "sep", text: " · " }), rec.subcategory);
   }
-  const link = el("a", { href: rec.url, target: "_blank", rel: "noopener", text: displayLink(rec.url), title: rec.url });
+  // While the row is edited, Tab goes from the name straight to the category list.
+  const link = el("a", {
+    href: rec.url, target: "_blank", rel: "noopener", text: displayLink(rec.url), title: rec.url, tabindex: editing ? "-1" : null,
+  });
   row.append(
     nameCell,
     el("div", { class: "c-link", role: "cell" }, link),

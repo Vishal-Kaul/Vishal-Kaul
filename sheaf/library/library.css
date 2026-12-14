@@ -9,7 +9,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 a { color: inherit; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.sep { color: var(--color-ink-4); white-space: pre; margin: 0 2px; }
+.sep { color: var(--color-ink-3); white-space: pre; margin: 0 2px; }
 .kbd {
   display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px;
   background: var(--color-white); border: 1px solid var(--color-rule-strong); vertical-align: middle;
@@ -40,7 +40,7 @@ a { color: inherit; }
 .search:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
 .hint { color: var(--color-ink-3); margin-right: 14px; white-space: nowrap; }
 .hint .kbd { margin: 0 1px; }
-.hint .plus { color: var(--color-ink-4); }
+.hint .plus { color: var(--color-ink-3); }
 .hint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .hint a:hover { color: var(--color-ink); }
 .toplink {
@@ -71,10 +71,12 @@ main { padding: 20px 40px 40px; }
 #tabrow { height: 36px; display: flex; align-items: flex-end; justify-content: space-between; }
 /* The row may scroll sideways on a narrow screen; the extra pixel lets the active tab sit on the table's border. */
 #tabs {
-  display: flex; gap: 2px; align-items: flex-end; flex: 1 1 0; min-width: 0;
+  display: flex; gap: 2px; align-items: flex-end; flex: 0 1 auto; min-width: 0;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   padding-bottom: 1px; margin-bottom: -1px; position: relative; z-index: 2;
 }
+/* More tabs to the right than fit: fade the edge so the row reads as scrollable. */
+#tabs.more { mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .tab {
   flex: none; height: 36px; padding: 0 8px 0 14px; gap: 4px; display: flex; align-items: center;
   border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: none;
@@ -93,15 +95,16 @@ main { padding: 20px 40px 40px; }
 .tab:focus-visible { outline-offset: -2px; }
 .tab.active {
   background: var(--color-header); border-color: var(--color-rule-strong);
-  margin-bottom: -1px; height: 37px; color: var(--color-ink); font-weight: 500;
+  margin-bottom: -1px; height: 37px; padding-bottom: 1px; color: var(--color-ink); font-weight: 500;
 }
 .tab.active .count { background: var(--color-accent); color: #fff; font-weight: 500; }
 .tab.active .count.zero { background: none; color: var(--color-ink-3); font-weight: 400; }
+/* Beside the tabs, the notice is what gives way: the tabs keep their full width. */
 #tabright {
-  flex: none; max-width: 100%; height: 32px; margin-bottom: 2px; padding-left: 16px;
+  flex: 1 1 0; min-width: 0; height: 32px; margin-bottom: 2px; padding-left: 16px;
   display: flex; align-items: center; justify-content: flex-end; gap: 16px;
 }
-#notice { color: var(--color-ink-2); min-width: 0; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#notice { flex: 0 1 auto; color: var(--color-ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice button, #ai-prompt button {
   border: 0; background: none; padding: 0; font-weight: 500; color: var(--color-ink);
   text-decoration: underline; text-underline-offset: 2px;
@@ -117,7 +120,7 @@ main { padding: 20px 40px 40px; }
   display: grid; place-items: center; font-size: 18px; line-height: 1; color: var(--color-ink);
 }
 .pager button:hover:not(:disabled) { background: var(--color-head-hover); }
-.pager button:disabled { color: var(--color-ink-4); cursor: default; }
+.pager button:disabled { color: var(--color-control); cursor: default; }
 .pager button:focus-visible { outline-offset: 0; }
 
 /* ---- table ---- */
@@ -134,6 +137,8 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 .row > div { padding: 0 12px; min-width: 0; }
 .row > .c-check { padding: 0 0 0 20px; display: flex; align-items: center; }
 .row > .c-visits { padding-right: 20px; text-align: right; }
+/* Nothing saved: the table's own border closes the header row. */
+#table:has(#tbody:empty) .row.head { border-bottom: 0; }
 .row.head {
   height: 40px; background: var(--color-header); border-bottom: 1px solid var(--color-rule-strong);
   position: sticky; top: 64px; z-index: 5;
@@ -146,7 +151,8 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 .head .hcell.sorted { color: var(--color-ink); }
 .head .c-visits .hcell { text-align: right; }
 .head .hcell:hover { color: var(--color-ink); }
-.head .hcell:focus-visible { outline-offset: -5px; border-radius: 9px; }
+.head .hcell:focus-visible { outline: 0; }
+.head .hcell:focus-visible span { outline: 2px solid var(--color-accent); outline-offset: 5px; border-radius: 2px; }
 .row.head > .bulk { grid-column: 2 / -1; display: flex; align-items: center; gap: 24px; padding: 0 12px; font-weight: 500; white-space: nowrap; }
 .bulk button { border: 0; background: none; padding: 0; font-size: 13px; }
 .bulk .del { color: var(--color-danger); font-weight: 500; }
@@ -159,6 +165,7 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 }
 /* A 36 px target around the 16 px box. */
 .cb::before { content: ""; position: absolute; inset: -10px; }
+.cb:disabled { opacity: 0.5; cursor: default; }
 .cb[aria-checked="true"], .cb[aria-checked="mixed"] { background: var(--color-ink); border-color: var(--color-ink); }
 .cb[aria-checked="true"]::after {
   content: ""; width: 8px; height: 4px; border-left: 1.5px solid #fff; border-bottom: 1.5px solid #fff;
@@ -179,6 +186,8 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 }
 .row.body .c-link:has(a:hover)::after { visibility: visible; }
 .c-cat { color: var(--color-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* No margins here: the category list of a row being edited spells the pair the same way. */
+.c-cat .sep { margin: 0; }
 .c-visits { font: 400 12px/16px "DM Mono", ui-monospace, monospace; color: var(--color-ink); }
 
 .row.nomatch { display: block; height: auto; padding: 13px 20px; color: var(--color-ink-2); }
@@ -188,22 +197,25 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 
 /* Row actions show on hover with a mouse, on keyboard focus (not a box or link that was only
    clicked or tapped), and after a tap where there is no hover.
-   --under: what the actions cover while they are up. */
-.row.body { --pill: none; --under: visible; }
+   --under: what the actions cover while they are up.
+   --link-end: room kept at the end of the Link cell where the actions reach that far. */
+.row.body { --pill: none; --under: visible; --link-end: 12px; }
 .row.body:focus-within:not(.editing):not(:has(> .c-check :focus:not(:focus-visible), > .c-link :focus:not(:focus-visible))) {
-  --pill: flex; --under: hidden;
+  --pill: flex; --under: hidden; --link-end: 76px;
 }
 @media (hover: hover) and (min-width: 721px) {
   .row.body:hover:not(.selected):not(.editing) { background: var(--color-row-hover); }
   .row.body.selected:hover:not(.editing) { background: var(--color-accent-tint-hover); }
-  .row.body:hover:not(.editing) { --pill: flex; --under: hidden; }
+  .row.body:hover:not(.editing) { --pill: flex; --under: hidden; --link-end: 76px; }
 }
 @media (hover: none), (max-width: 720px) {
-  .row.body.open:not(.editing) { --pill: flex; --under: hidden; }
+  .row.body.open:not(.editing) { --pill: flex; --under: hidden; --link-end: 76px; }
 }
 .row.body .c-visits { visibility: var(--under); }
 /* Below this width the actions reach into the Category column. */
 @media (max-width: 1479px) { .row.body .c-cat { visibility: var(--under); } }
+/* Below this one they reach into the Link column too: its text ends before them. */
+@media (min-width: 721px) and (max-width: 900px) { .row.body > .c-link { padding-right: var(--link-end); } }
 
 .pill {
   display: var(--pill); position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
@@ -228,6 +240,7 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   font: 400 13px/18px "Instrument Sans", system-ui, sans-serif; display: block;
 }
 .row input.edit-name { font-weight: 500; }
+.row select.edit-cat { color: var(--color-ink-2); }
 .row select.edit-cat {
   appearance: none; padding-right: 28px; text-overflow: ellipsis; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%236F6A61' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -256,6 +269,14 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .search { flex: 1 1 360px; max-width: 360px; }
 }
 
+/* ---- the tab row needs the full width: range and arrows move above it ---- */
+@media (max-width: 960px) {
+  #tabrow { height: auto; flex-direction: column-reverse; align-items: stretch; }
+  #tabs { flex: none; }
+  #tabright { flex: none; padding-left: 0; margin-bottom: 4px; }
+  #notice { margin-right: auto; }
+}
+
 /* ---- phone: Site with its Link underneath, category on a third line, visits on the right ---- */
 @media (max-width: 720px) {
   #topbar { position: static; height: auto; flex-wrap: wrap; padding: 12px 16px; gap: 10px 12px; }
@@ -264,11 +285,6 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   #topbar .right { order: 2; }
   .search { order: 3; flex: 1 0 100%; max-width: none; }
   main { padding: 12px 16px 32px; }
-
-  #tabrow { height: auto; flex-direction: column-reverse; align-items: stretch; }
-  #tabs { flex: none; }
-  #tabright { padding-left: 0; margin-bottom: 4px; }
-  #notice { margin-right: auto; max-width: none; }
 
   .row.head { top: 0; display: flex; gap: 20px; padding-right: 16px; }
   .row.head > div { padding: 0; flex: none; }
@@ -286,11 +302,21 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .row.body > .c-name { grid-area: name; }
   .row.body > .c-link { grid-area: link; margin-top: 2px; padding-right: 10px; }
   .row.body > .c-cat { grid-area: cat; margin-top: 3px; font-size: 12px; line-height: 16px; color: var(--color-ink-3); visibility: visible; }
+  .row.body.selected > .c-cat { color: var(--color-ink-2); }
   .row.body > .c-visits { grid-area: visits; padding-right: 16px; line-height: 18px; visibility: visible; }
   .row.body > .pill { grid-area: pill; position: static; transform: none; justify-self: start; margin: 10px 0 2px; padding: 3px; }
-  .pill button, .pill a { height: 30px; padding: 0 10px; }
+  .pill button, .pill a { height: 40px; padding: 0 10px; }
   .row.editing > .c-name, .row.editing > .c-cat { padding-right: 16px; }
   .row.editing > .c-cat { margin-top: 6px; }
   .row.editing > .c-visits { display: none; }
   .row.editing { grid-template-areas: "check name name" "check link link" "check cat cat"; }
+}
+
+/* ---- touch: small controls get a finger-sized target without changing their look ---- */
+@media (hover: none), (max-width: 720px) {
+  .pager { gap: 8px; }
+  .pager button { width: 40px; height: 40px; }
+  .toplink { height: 40px; }
+  .row.body > .c-link a { padding-block: 6px; margin-block: -6px; }
+  #backup-toggle { padding-block: 12px; margin-block: -12px; }
 }
