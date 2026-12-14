@@ -4,7 +4,7 @@ import { createStore } from "../lib/store.js";
 import { applyEdit } from "../lib/records.js";
 import { runQuery } from "../lib/query.js";
 import { toCsv, toJson } from "../lib/csv.js";
-import { mergeImport, recordsFromCsv, recordsFromJson } from "../lib/merge.js";
+import { mergeImport, readImport } from "../lib/merge.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
 import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
@@ -164,32 +164,45 @@ async function doExport(kind) {
 async function doImport(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) { showFlash("That file is too large to import"); return; }
+  const now = Date.now();
+  let incoming;
   try {
-    const text = await file.text();
-    const now = Date.now();
-    const incoming = /\.json$/i.test(file.name) || text.trimStart().startsWith("{") || text.trimStart().startsWith("[")
-      ? recordsFromJson(text, now)
-      : recordsFromCsv(text, now);
-    const { added, updated } = await enqueue(async () => {
-      const existing = await store.all();
-      const out = mergeImport(existing, incoming, now);
-      const byKey = new Map(existing.map((r) => [r.key, r]));
-      await store.putMany(out.records.filter((r) => JSON.stringify(byKey.get(r.key)) !== JSON.stringify(r)));
-      return out;
-    });
-    await load();
-    showFlash(`Imported ${added} new · ${updated} updated`);
+    incoming = readImport(await file.text(), file.name, now);
   } catch (e) {
     console.error(e);
     showFlash("Couldn't read that file");
+    return;
   }
+  if (!incoming.records.length) { showFlash("No links found in that file"); return; }
+  let out;
+  try {
+    out = await enqueue(async () => {
+      const existing = await store.all();
+      const merged = mergeImport(existing, incoming.records, now);
+      const byKey = new Map(existing.map((r) => [r.key, r]));
+      await store.putMany(merged.records.filter((r) => JSON.stringify(byKey.get(r.key)) !== JSON.stringify(r)));
+      return merged;
+    });
+  } catch (e) {
+    console.error(e);
+    showFlash("Couldn't save the import");
+    return;
+  }
+  await load();
+  showFlash(`Imported ${out.added} new · ${out.updated} updated${incoming.skipped ? ` · skipped ${incoming.skipped}` : ""}`);
 }
 
 async function toggleBackup() {
-  const on = !meta.settings.backup;
-  meta = { ...meta, settings: { ...meta.settings, backup: on } };
+  const was = meta.settings.backup;
+  meta = { ...meta, settings: { ...meta.settings, backup: !was } };
   renderBackup();
-  await enqueue(() => store.setMeta({ settings: { backup: on } }));
+  try {
+    await enqueue(() => store.setMeta({ settings: { backup: !was } }));
+  } catch (e) {
+    console.error(e);
+    meta = { ...meta, settings: { ...meta.settings, backup: was } };
+    showFlash("Couldn't save that change");
+  }
 }
 
 async function loadMeta() {
@@ -297,7 +310,17 @@ async function deleteKeys(keys) {
   u.timer = expireUndo(u);
   undo = u;
   selection.remove(keys);
-  await enqueue(() => store.remove(gone.map((r) => r.key)));
+  try {
+    await enqueue(() => store.remove(gone.map((r) => r.key)));
+  } catch (e) {
+    // Nothing was removed, so there is nothing to undo for these rows.
+    console.error(e);
+    if (undo && !undo.restoring) {
+      undo.records = undo.records.filter((r) => !wanted.has(r.key));
+      if (!undo.records.length) { clearTimeout(undo.timer); undo = null; }
+    }
+    showFlash("Couldn't delete");
+  }
   await load();
 }
 

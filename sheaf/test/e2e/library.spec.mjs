@@ -265,3 +265,74 @@ test("the footer says when the first backup is due, when one failed, and when th
   await footer(page, /^Weekly backup: on · Last backup/);
   await page.close();
 });
+
+const importFile = (page, name, text) =>
+  page.locator("#import-file").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(text, "utf8") });
+const notice = (page, re) => page.waitForFunction(
+  (src) => new RegExp(src).test(document.getElementById("notice").textContent), re.source);
+
+test("a spreadsheet edited by hand imports with its categories, and says what it skipped", async () => {
+  const { worker } = env;
+  const page = await openLibrary();
+  await importFile(page, "links.csv", [
+    "Visits;Link;Site;Category;Subcategory",
+    "8;sheet-one.example.com/a;Sheet One;Blog;AI",
+    "2;https://sheet-two.example.com/;Sheet Two;service;Consulting",
+    ";not a link;Broken;;",
+  ].join("\r\n"));
+  await notice(page, /^Imported 2 new · 0 updated · skipped 1$/);
+  const recs = await allRecords(worker);
+  const one = recs.find((r) => r.key === "https://sheet-one.example.com/a");
+  assert.deepEqual([one.name, one.category, one.subcategory, one.visits], ["Sheet One", "Blog", "AI", 8]);
+  const two = recs.find((r) => r.key === "https://sheet-two.example.com/");
+  assert.deepEqual([two.category, two.subcategory], ["Service", "Consulting"]);
+
+  await importFile(page, "links.csv", "Site;Link\r\nSheet One;sheet-one.example.com/a\r\n");
+  await notice(page, /^Imported 0 new · 0 updated$/);
+
+  await importFile(page, "notes.csv", "hello,world\r\nfoo,bar\r\n");
+  await notice(page, /^No links found in that file$/);
+  await importFile(page, "broken.json", '{"records": [');
+  await notice(page, /^Couldn't read that file$/);
+  await page.close();
+});
+
+test("a storage failure is reported as what it is: import, delete", async () => {
+  const { worker } = env;
+  const page = await openLibrary();
+  const before = (await allRecords(worker)).length;
+  const failOnce = (method) => page.evaluate((m) => {
+    const real = chrome.storage.local[m].bind(chrome.storage.local);
+    chrome.storage.local[m] = () => {
+      chrome.storage.local[m] = real;
+      return Promise.reject(new Error("disk full"));
+    };
+  }, method);
+
+  await failOnce("set");
+  await importFile(page, "links.csv", "Site,Link\r\nNever,https://never-saved.example.com/\r\n");
+  await notice(page, /^Couldn't save the import$/);
+  assert.equal((await allRecords(worker)).length, before);
+
+  await failOnce("remove");
+  await page.locator('.row.body[data-key$="sheet-one.example.com/a"]').hover();
+  await page.locator('.row.body[data-key$="sheet-one.example.com/a"] .pill .delete').click();
+  await notice(page, /^Couldn't delete$/);
+  assert.equal(await page.locator("#undo").count(), 0);
+  assert.equal(await page.locator('.row.body[data-key$="sheet-one.example.com/a"]').count(), 1);
+  assert.equal((await allRecords(worker)).length, before);
+  await page.close();
+});
+
+test("Export offers the backup file first and the spreadsheet has every column", async () => {
+  const page = await openLibrary();
+  await page.locator("#export").click();
+  assert.deepEqual(await page.locator("#export-menu button").allInnerTexts(), ["Backup file (JSON)", "Spreadsheet (CSV)"]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-csv").click()]);
+  assert.match(download.suggestedFilename(), /^sheaf-export-\d{4}-\d\d-\d\d\.csv$/);
+  const fs = await import("node:fs");
+  const text = fs.readFileSync(await download.path(), "utf8");
+  assert.equal(text.split("\r\n")[0], "name,url,category,subcategory,visits,saved_at,category_source,last_visited_at,updated_at");
+  assert.equal(text.trim().split("\r\n").length - 1, (await allRecords(env.worker)).length);
+  await page.close();
+});

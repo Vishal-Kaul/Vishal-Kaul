@@ -1,11 +1,12 @@
 import { normalizeUrl } from "./url-key.js";
-import { isValid } from "./categories.js";
+import { MAIN, SUBS, DEFAULT_SUB, isValid } from "./categories.js";
 import { categorizeUrlOnly } from "./categorize.js";
-import { parseCsv, detectUrlColumn, CSV_HEADER } from "./csv.js";
+import { parseCsv, detectUrlColumn, fixUrl } from "./csv.js";
 
 const MAX_TS = 8.64e15;
 const MAX_NAME = 300;
 const MAX_URL = 2048;
+const SOURCES = ["rules", "ai", "user"];
 const okTs = (n) => Number.isFinite(n) && Math.abs(n) <= MAX_TS;
 
 function ts(v, fallback) {
@@ -24,7 +25,7 @@ export function normalizeIncoming(raw, now) {
   const key = normalizeUrl(url);
   if (!key) return null;
   let { category, subcategory } = raw;
-  let categorySource = typeof raw.categorySource === "string" && raw.categorySource ? raw.categorySource : "rules";
+  let categorySource = SOURCES.includes(raw.categorySource) ? raw.categorySource : "rules";
   if (!isValid(category, subcategory)) {
     ({ category, subcategory } = categorizeUrlOnly(url));
     categorySource = "rules";
@@ -40,38 +41,99 @@ export function normalizeIncoming(raw, now) {
   };
 }
 
-export function recordsFromJson(text, now = Date.now()) {
-  const data = typeof text === "string" ? JSON.parse(text) : text;
+// Both readers return { records, skipped }: skipped counts the entries that had
+// something in them but no link that can be saved.
+export function readJson(text, now = Date.now()) {
+  const data = typeof text === "string" ? JSON.parse(text.replace(/^\uFEFF/, "")) : text;
   const list = Array.isArray(data) ? data : data?.records;
-  if (!Array.isArray(list)) throw new Error("No records found");
-  return list.map((r) => normalizeIncoming(r, now)).filter(Boolean);
+  if (!Array.isArray(list)) return { records: [], skipped: 0 };
+  const records = list.map((r) => normalizeIncoming(r, now)).filter(Boolean);
+  return { records, skipped: list.length - records.length };
 }
 
-export function recordsFromCsv(text, now = Date.now()) {
-  const rows = parseCsv(text);
-  if (!rows.length) return [];
-  const out = [];
-  if (rows[0].map((c) => c.trim()).join(",") === CSV_HEADER) {
-    const unguard = (c) => (typeof c === "string" ? c.replace(/^'(?=[=+\-@])/, "") : c);
-    for (const [name, url, category, subcategory, visits, savedAt] of rows.slice(1)) {
-      const r = normalizeIncoming({ name: unguard(name), url, category, subcategory, visits, savedAt }, now);
-      if (r) out.push(r);
-    }
-    return out;
-  }
-  const col = detectUrlColumn(rows);
-  if (col < 0) return [];
-  const firstIsHeader = !rows[0][col] || !normalizeUrl(rows[0][col]);
-  const nameCol = rows[0].findIndex((c, i) => i !== col && /^(name|title)$/i.test(c.trim()));
-  for (const row of rows.slice(firstIsHeader ? 1 : 0)) {
-    const url = (row[col] || "").trim();
-    if (!normalizeUrl(url)) continue;
-    const name = nameCol >= 0 ? row[nameCol] : "";
-    const r = normalizeIncoming({ url, name }, now);
-    if (r) out.push(r);
-  }
-  return out;
+// Header names a spreadsheet may use for each field, compared in lower case with
+// spaces and hyphens as underscores.
+const COLUMNS = {
+  name: ["name", "site", "title"],
+  url: ["url", "link"],
+  category: ["category"],
+  subcategory: ["subcategory", "sub_category"],
+  visits: ["visits"],
+  savedAt: ["saved_at", "saved"],
+  categorySource: ["category_source"],
+  lastVisitedAt: ["last_visited_at"],
+  updatedAt: ["updated_at"],
+};
+const headerKey = (c) => String(c ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+// 11/12/2026 is November in one country and December in another: only ISO dates are trusted.
+const isoDate = (v) => (ISO_DATE.test(String(v ?? "").trim()) ? String(v).trim().replace(" ", "T") : undefined);
+// Undo the leading apostrophe the export adds in front of formula-like text.
+const unguard = (c) => (typeof c === "string" ? c.replace(/^'(?=[=+\-@])/, "") : c);
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// Accepts "Product" + "Design tool", any letter case, or one cell holding "Product · Design tool".
+function sheetCategory(category, subcategory) {
+  let main = String(category ?? "").trim();
+  let sub = String(subcategory ?? "").trim();
+  if (!sub && main.includes("·")) [main, sub] = main.split("·").map((p) => p.trim());
+  main = MAIN.find((m) => same(m, main));
+  if (!main) return {};
+  return { category: main, subcategory: SUBS[main].find((x) => same(x, sub)) || (sub ? undefined : DEFAULT_SUB[main]) };
 }
+
+function mapHeader(row) {
+  const map = {};
+  row.forEach((c, i) => {
+    const k = headerKey(c);
+    for (const [field, names] of Object.entries(COLUMNS)) if (!(field in map) && names.includes(k)) map[field] = i;
+  });
+  return "url" in map ? map : null;
+}
+
+export function readCsv(text, now = Date.now()) {
+  const rows = parseCsv(text);
+  if (!rows.length) return { records: [], skipped: 0 };
+  let map = mapHeader(rows[0]);
+  let body = rows.slice(1);
+  if (!map) {
+    // No recognisable header: take the column that holds the links, and a name column if one is labelled.
+    const col = detectUrlColumn(rows);
+    if (col < 0) return { records: [], skipped: rows.length };
+    map = { url: col };
+    const nameCol = rows[0].findIndex((c, i) => i !== col && COLUMNS.name.includes(headerKey(c)));
+    if (nameCol >= 0) map.name = nameCol;
+    if (normalizeUrl(fixUrl(rows[0][col]))) body = rows;
+  }
+  const records = [];
+  let skipped = 0;
+  for (const row of body) {
+    const at = (field) => (field in map ? row[map[field]] : undefined);
+    const r = normalizeIncoming({
+      url: fixUrl(at("url")),
+      name: unguard(at("name")),
+      ...sheetCategory(at("category"), at("subcategory")),
+      visits: at("visits"),
+      categorySource: String(at("categorySource") ?? "").trim().toLowerCase(),
+      savedAt: isoDate(at("savedAt")),
+      lastVisitedAt: isoDate(at("lastVisitedAt")),
+      updatedAt: isoDate(at("updatedAt")),
+    }, now);
+    if (r) records.push(r);
+    else if (row.some((c) => c.trim())) skipped++;
+  }
+  return { records, skipped };
+}
+
+// A file is JSON when it is named .json or starts like JSON; everything else is a spreadsheet.
+export function readImport(text, fileName = "", now = Date.now()) {
+  const head = String(text).replace(/^\uFEFF/, "").trimStart();
+  const json = /\.json$/i.test(fileName) || head.startsWith("{") || head.startsWith("[");
+  return json ? readJson(text, now) : readCsv(text, now);
+}
+
+export const recordsFromJson = (text, now) => readJson(text, now).records;
+export const recordsFromCsv = (text, now) => readCsv(text, now).records;
 
 const FIELDS = ["visits", "savedAt", "lastVisitedAt", "category", "subcategory", "categorySource"];
 
@@ -79,7 +141,8 @@ function mergeOne(cur, inc, now) {
   const next = { ...cur };
   next.visits = Math.max(cur.visits, inc.visits);
   next.savedAt = Math.min(cur.savedAt, inc.savedAt);
-  next.lastVisitedAt = Math.max(cur.lastVisitedAt, inc.lastVisitedAt);
+  // A date equal to the import time was filled in because the file had none: not news.
+  if (inc.lastVisitedAt !== now) next.lastVisitedAt = Math.max(cur.lastVisitedAt, inc.lastVisitedAt);
   if (inc.categorySource === "user" && cur.categorySource !== "user") {
     next.category = inc.category;
     next.subcategory = inc.subcategory;
