@@ -57,14 +57,17 @@ function sample(x, y, size, kind) {
   }
   if (kind === "done") {
     // The badge sits wholly inside the canvas, with a sheet-coloured ring to part it from the mark.
-    const outer = Math.round((size * 10) / 16) / 2, ring = Math.max(1, Math.round(size / 16)), disc = outer - ring;
+    // At 16 px a tick would be a smudge: the badge is a plain green dot, a little smaller,
+    // so its ring has room to curve inside the last row and column.
+    const small = size < 32;
+    const outer = small ? 4.5 : Math.round((size * 10) / 16) / 2, ring = Math.max(1, Math.round(size / 16)), disc = outer - ring;
     const cx = size - outer, cy = size - outer, d = Math.hypot(x - cx, y - cy);
     if (d <= outer) c = [...SHEET, 1];
     if (d <= disc) c = [...GREEN, 1];
     const p = (dx, dy) => [cx + dx * disc, cy + dy * disc];
     const [a, b, e] = [p(-0.5, 0.04), p(-0.14, 0.4), p(0.5, -0.36)];
     const tick = Math.min(distSeg(x, y, ...a, ...b), distSeg(x, y, ...b, ...e));
-    if (tick <= Math.max(0.6, disc * 0.15)) c = [...WHITE, 1];
+    if (!small && tick <= Math.max(0.6, disc * 0.15)) c = [...WHITE, 1];
   }
   return c;
 }

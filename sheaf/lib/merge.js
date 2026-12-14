@@ -55,7 +55,7 @@ export function readJson(text, now = Date.now()) {
 // spaces and hyphens as underscores.
 const COLUMNS = {
   name: ["name", "site", "title"],
-  url: ["url", "link"],
+  url: ["url", "link", "website", "address", "href"],
   category: ["category"],
   subcategory: ["subcategory", "sub_category"],
   visits: ["visits"],
@@ -88,7 +88,7 @@ function mapHeader(row) {
     const k = headerKey(c);
     for (const [field, names] of Object.entries(COLUMNS)) if (!(field in map) && names.includes(k)) map[field] = i;
   });
-  return "url" in map ? map : null;
+  return map;
 }
 
 export function readCsv(text, now = Date.now()) {
@@ -96,33 +96,45 @@ export function readCsv(text, now = Date.now()) {
   if (!rows.length) return { records: [], skipped: 0 };
   let map = mapHeader(rows[0]);
   let body = rows.slice(1);
-  if (!map) {
-    // No recognisable header: take the column that holds the links, and a name column if one is labelled.
+  if (!("url" in map)) {
+    // No link heading we know: take the column that holds the links. The other
+    // headings still count, unless the first row is itself a link and not a header.
     const col = detectUrlColumn(rows);
     if (col < 0) return { records: [], skipped: rows.length };
-    map = { url: col };
-    const nameCol = rows[0].findIndex((c, i) => i !== col && COLUMNS.name.includes(headerKey(c)));
-    if (nameCol >= 0) map.name = nameCol;
-    if (normalizeUrl(fixUrl(rows[0][col]))) body = rows;
+    if (normalizeUrl(fixUrl(rows[0][col]))) { map = {}; body = rows; }
+    for (const f of Object.keys(map)) if (map[f] === col) delete map[f];
+    map.url = col;
   }
   const records = [];
+  // What the sheet itself says about each page: a name or category typed there is
+  // the user's own edit, and is applied to a page that is already saved.
+  const edits = new Map();
   let skipped = 0;
   for (const row of body) {
     const at = (field) => (field in map ? row[map[field]] : undefined);
+    const cat = sheetCategory(at("category"), at("subcategory"));
+    const name = unguard(at("name"));
     const r = normalizeIncoming({
       url: fixUrl(at("url")),
-      name: unguard(at("name")),
-      ...sheetCategory(at("category"), at("subcategory")),
+      name,
+      ...cat,
       visits: at("visits"),
       categorySource: String(at("categorySource") ?? "").trim().toLowerCase(),
       savedAt: isoDate(at("savedAt")),
       lastVisitedAt: isoDate(at("lastVisitedAt")),
       updatedAt: isoDate(at("updatedAt")),
     }, now);
-    if (r) records.push(r);
-    else if (row.some((c) => c.trim())) skipped++;
+    if (r) {
+      records.push(r);
+      const said = isValid(cat.category, cat.subcategory);
+      edits.set(r.key, {
+        name: typeof name === "string" && name.trim() ? r.name : undefined,
+        category: said ? r.category : undefined,
+        subcategory: said ? r.subcategory : undefined,
+      });
+    } else if (row.some((c) => c.trim())) skipped++;
   }
-  return { records, skipped };
+  return { records, skipped, edits };
 }
 
 // A file is JSON when it is named .json or starts like JSON; everything else is a spreadsheet.
@@ -135,15 +147,22 @@ export function readImport(text, fileName = "", now = Date.now()) {
 export const recordsFromJson = (text, now) => readJson(text, now).records;
 export const recordsFromCsv = (text, now) => readCsv(text, now).records;
 
-const FIELDS = ["visits", "savedAt", "lastVisitedAt", "category", "subcategory", "categorySource"];
+const FIELDS = ["name", "visits", "savedAt", "lastVisitedAt", "category", "subcategory", "categorySource"];
 
-function mergeOne(cur, inc, now) {
+// `edit` is what a spreadsheet row said in its own words (see readCsv); a backup file has none.
+export function mergeOne(cur, inc, now, edit) {
   const next = { ...cur };
+  if (edit?.name) next.name = edit.name;
+  if (edit?.category && (edit.category !== cur.category || edit.subcategory !== cur.subcategory)) {
+    next.category = edit.category;
+    next.subcategory = edit.subcategory;
+    next.categorySource = "user";
+  }
   next.visits = Math.max(cur.visits, inc.visits);
   next.savedAt = Math.min(cur.savedAt, inc.savedAt);
   // A date equal to the import time was filled in because the file had none: not news.
   if (inc.lastVisitedAt !== now) next.lastVisitedAt = Math.max(cur.lastVisitedAt, inc.lastVisitedAt);
-  if (inc.categorySource === "user" && cur.categorySource !== "user") {
+  if (!edit?.category && inc.categorySource === "user" && cur.categorySource !== "user") {
     next.category = inc.category;
     next.subcategory = inc.subcategory;
     next.categorySource = "user";
@@ -152,7 +171,8 @@ function mergeOne(cur, inc, now) {
   return { next, changed: next.updatedAt !== cur.updatedAt };
 }
 
-export function mergeImport(existing, incoming, now) {
+// `edits` comes from readImport for a spreadsheet: the names and categories typed in the sheet.
+export function mergeImport(existing, incoming, now, edits) {
   const map = new Map(existing.map((r) => [r.key, r]));
   const touchedNew = new Set();
   const touchedOld = new Set();
@@ -163,7 +183,7 @@ export function mergeImport(existing, incoming, now) {
       touchedNew.add(inc.key);
       continue;
     }
-    const { next, changed } = mergeOne(cur, inc, now);
+    const { next, changed } = mergeOne(cur, inc, now, edits?.get(inc.key));
     map.set(inc.key, next);
     if (changed && !touchedNew.has(inc.key)) touchedOld.add(inc.key);
   }

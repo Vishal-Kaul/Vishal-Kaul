@@ -163,3 +163,43 @@ test("a row with no dates does not count as an update to a page already saved", 
   assert.equal(out.updated, 0);
   assert.deepEqual(out.records, existing);
 });
+
+test("a name or category changed in the spreadsheet is applied to a page already saved", () => {
+  const existing = [mk("https://figma.com/", { name: "Figma", category: "Product", subcategory: "Design tool", visits: 4 }), mk("https://b.com/")];
+  const csv = toCsv(existing).replace("Figma,", "Figma RENAMED,").replace("Product,Design tool", "Blog,AI");
+  const file = readImport(csv, "edited.csv", 9999);
+  const out = mergeImport(existing, file.records, 9999, file.edits);
+  const rec = out.records.find((r) => r.key === "https://figma.com/");
+  assert.deepEqual([rec.name, rec.category, rec.subcategory, rec.categorySource, rec.visits, rec.updatedAt], ["Figma RENAMED", "Blog", "AI", "user", 4, 9999]);
+  assert.deepEqual([out.added, out.updated], [0, 1]);
+  // the untouched row stays exactly as it was
+  assert.deepEqual(out.records.find((r) => r.key === "https://b.com/"), existing[1]);
+});
+
+test("a spreadsheet without a name or category column changes neither", () => {
+  const existing = [mk("https://figma.com/", { name: "Figma", category: "Product", subcategory: "Design tool" })];
+  const file = readImport("Link\r\nhttps://figma.com/\r\n", "links.csv", 9999);
+  const out = mergeImport(existing, file.records, 9999, file.edits);
+  assert.deepEqual(out.records, existing);
+  assert.equal(out.updated, 0);
+});
+
+test("a JSON backup never renames a page already saved", () => {
+  const existing = [mk("https://figma.com/", { name: "Figma" })];
+  const file = readImport(toJson([{ ...existing[0], name: "Old name" }], 5), "backup.json", 9999);
+  const out = mergeImport(existing, file.records, 9999, file.edits);
+  assert.equal(out.records[0].name, "Figma");
+  assert.equal(out.updated, 0);
+});
+
+test("a link column headed Website keeps the other labelled columns", () => {
+  const { records } = readImport("Name,Website,Category,Subcategory,Visits\r\nLinear,https://linear.app,Product,Productivity,55\r\n", "x.csv", 5);
+  assert.deepEqual([records[0].name, records[0].category, records[0].subcategory, records[0].visits], ["Linear", "Product", "Productivity", 55]);
+});
+
+test("a link column with an unknown heading still keeps category and visits", () => {
+  const { records, skipped } = readImport("Name,Where,Category,Subcategory,Visits\r\nLinear,https://linear.app,Product,Productivity,55\r\n", "x.csv", 5);
+  assert.equal(skipped, 0);
+  assert.equal(records.length, 1);
+  assert.deepEqual([records[0].name, records[0].category, records[0].subcategory, records[0].visits], ["Linear", "Product", "Productivity", 55]);
+});

@@ -181,6 +181,15 @@ test("the icon files load, a saved tab shows its visit count, and the error mark
   const result = await worker.evaluate(() => self.__sheaf.saveActive());
   assert.equal(result.status, "unsaveable");
   await waitFor(async () => (await badge(worker, badId)) === "✕");
+  // A late tab update or a write to the library must not wipe the mark early.
+  await worker.evaluate(async (id) => {
+    await self.__sheaf.icon.showFor(id, null);
+    const rec = self.__sheaf.newRecord({ url: "https://unrelated.example.com/", name: "Unrelated", category: "Other", subcategory: "Resource", categorySource: "rules" }, Date.now());
+    await self.__sheaf.store.put(rec);
+    await self.__sheaf.store.remove([rec.key]);
+  }, badId);
+  await sleep(400);
+  assert.equal(await badge(worker, badId), "✕");
   await waitFor(async () => (await badge(worker, badId)) === "", 4000);
   assert.equal(bad.isClosed(), false);
   await bad.close();

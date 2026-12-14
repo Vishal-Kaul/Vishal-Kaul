@@ -61,7 +61,7 @@ test("the store icon carries the vermilion cell and has padding", () => {
 test("the done badge is whole: inside the canvas, ringed in sheet", () => {
   for (const s of SIZES) {
     const { at } = pixels(`assets/icons/done-${s}.png`);
-    const outer = Math.round((s * 10) / 16) / 2, c = s - outer;
+    const outer = s === 16 ? 4.5 : Math.round((s * 10) / 16) / 2, c = s - outer;
     // green all the way round, a little inside the disc's edge
     const ring = Math.max(1, Math.round(s / 16)), r = outer - ring - 1;
     for (const [dx, dy] of [[1, 0], [0, 1], [-0.7, -0.7], [0, -1]]) {
@@ -72,4 +72,13 @@ test("the done badge is whole: inside the canvas, ringed in sheet", () => {
     assert.ok(!near(at(s - 1, Math.floor(c)), GREEN, 40), `ring on the right edge at ${s}px`);
     assert.ok(!near(at(Math.floor(c), s - 1), GREEN, 40), `ring on the bottom edge at ${s}px`);
   }
+});
+
+test("at 16 px the done badge is a plain green dot with a ring that curves inside the canvas", () => {
+  const { at } = pixels("assets/icons/done-16.png");
+  // solid green, no tick
+  for (let y = 9; y <= 13; y++) for (let x = 9; x <= 13; x++) assert.ok(near(at(x, y), GREEN, 0), `dot at ${x},${y}: ${at(x, y)}`);
+  // the corner pixel is clear and the ring thins towards the edge instead of running along it
+  assert.ok(at(15, 15)[3] < 40, "corner is clear");
+  assert.ok(at(15, 8)[3] < 255 && at(8, 15)[3] < 255, "ring curves away before the corner");
 });

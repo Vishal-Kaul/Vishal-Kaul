@@ -3,6 +3,7 @@ import { savePage } from "../lib/save.js";
 import { onTabUrl, onTabRemoved, seedState } from "../lib/visits.js";
 import { newRecord } from "../lib/records.js";
 import { normalizeUrl } from "../lib/url-key.js";
+import { rekey } from "../lib/rekey.js";
 import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
@@ -144,7 +145,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 const seed = () => serial(async () => writeState(seedState(await chrome.tabs.query({}))));
-const setup = () => { seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
+// Records filed under an older form of the key move to today's (see lib/rekey.js).
+const rekeyStored = () => serial(() => rekey(store, Date.now()));
+const setup = () => { rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
 
@@ -196,4 +199,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // Test hook only; reachable solely from the extension's own worker context.
-self.__sheaf = { saveActive, store, newRecord, icon, backupNow };
+self.__sheaf = { saveActive, store, newRecord, icon, backupNow, rekeyStored };
