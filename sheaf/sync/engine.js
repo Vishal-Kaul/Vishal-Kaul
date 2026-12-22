@@ -50,6 +50,7 @@ export function createSync({
   let failures = 0;
   let synced = null; // the local library as of the last finished sync, to tell real changes from echoes
   let paused = null; // { removed, total } when a merge is waiting for the user's yes
+  let joined = null; // { received, sent }: what this computer's first sync with its sheet did
 
   const setMeta = (patch) => serial(() => store.setMeta(patch));
   const local = async () => ({ records: await store.all(), tombstones: await store.tombstones() });
@@ -68,6 +69,7 @@ export function createSync({
       state: !connected ? "idle" : running ? "syncing" : meta.syncState || "idle",
       error: connected && !running ? meta.lastSyncError || "" : "",
       paused: connected ? paused : null,
+      joined: connected ? joined : null,
     };
   }
   const tell = async () => { try { notify(await status()); } catch { /* nobody is listening */ } };
@@ -152,6 +154,10 @@ export function createSync({
     if (stale()) return;
     synced = print(merged.state);
     failures = 0;
+    if (first) {
+      const there = new Set(remote.records.map((r) => r.key));
+      joined = { received: merged.added, sent: merged.state.records.filter((r) => !there.has(r.key)).length };
+    }
     await serial(async () => { if (!stale()) await store.setMeta({ lastSyncAt: now(), lastSyncError: "", syncState: "idle" }); });
   }
 
@@ -245,6 +251,7 @@ export function createSync({
       epoch++;
       synced = null;
       paused = null;
+      joined = null;
       failures = 0;
       await api.settled();
       await ensureAlarms();
@@ -258,6 +265,7 @@ export function createSync({
       again = false;
       synced = null;
       paused = null;
+      joined = null;
       await auth.disconnect();
       await ensureAlarms();
       await tell();

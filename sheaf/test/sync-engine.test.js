@@ -595,7 +595,7 @@ test("disconnect leaves the library and the sheet as they are and stops syncing"
   await connect(a);
   const rows = fake.shown(theSheet(fake).id, "Library");
   const s = await a.sync.disconnect();
-  assert.deepEqual(s, { connected: false, email: null, sheetId: null, sheetUrl: null, lastSyncAt: null, state: "idle", error: "", paused: null });
+  assert.deepEqual(s, { connected: false, email: null, sheetId: null, sheetUrl: null, lastSyncAt: null, state: "idle", error: "", paused: null, joined: null });
   assert.equal(a.alarms.list.size, 0);
   assert.equal((await a.keys()).length, 1);
   assert.deepEqual(fake.shown(theSheet(fake).id, "Library"), rows);
@@ -674,4 +674,30 @@ test("a cancelled sign-in answers ok: false and stays disconnected", async () =>
   const c = await a.sync.handleMessage({ type: "sync-connect" });
   assert.deepEqual([c.ok, c.error, c.connected, c.state], [false, "cancelled", false, "idle"]);
   assert.deepEqual(fake.state.calls, []);
+});
+
+// ---- what the first sync with a sheet did, for the one sentence the library shows ----
+
+test("the status says how many pages the first sync brought in and how many it sent, until the next connect", async () => {
+  const { device } = world();
+  const a = device();
+  await a.save(url(1));
+  await a.save(url(2));
+  assert.equal((await a.sync.status()).joined, null);
+  await connect(a);
+  assert.deepEqual((await a.sync.status()).joined, { received: 0, sent: 2 });
+
+  const b = device();
+  await b.save(url(2));
+  await b.save(url(3));
+  await b.save(url(4));
+  await b.save(url(5));
+  await connect(b);
+  assert.deepEqual((await b.sync.status()).joined, { received: 1, sent: 3 });
+  // a later sync is not a first one: the numbers stay those of the first
+  await b.save(url(6));
+  await b.syncNow();
+  assert.deepEqual((await b.sync.status()).joined, { received: 1, sent: 3 });
+  await b.sync.disconnect();
+  assert.equal((await b.sync.status()).joined, null);
 });
