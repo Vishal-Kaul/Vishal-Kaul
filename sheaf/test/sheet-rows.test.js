@@ -117,11 +117,11 @@ test("a Site cell edited by hand is adopted as the user's rename", () => {
   const back = read(s.library);
   assert.equal(back.handEdits, 1);
   const r = byKey(back)[figma.key];
-  assert.deepEqual([r.name, r.nameEditedAt, r.editedAt], ["Figma, the design tool", NOW, NOW]);
+  assert.deepEqual([r.name, r.nameEditedAt, r.editedAt], ["Figma, the design tool", 1, figma.editedAt]);
   assert.deepEqual([r.visits, r.visitsBy, r.savedAt, r.categoryEditedAt], [figma.visits, figma.visitsBy, figma.savedAt, 0]);
   // it beats the name this computer has, and nothing else about the page moves
   const m = byKey(merge(lib, back))[figma.key];
-  assert.deepEqual(m, { ...figma, name: "Figma, the design tool", nameEditedAt: NOW, editedAt: NOW });
+  assert.deepEqual(m, { ...figma, name: "Figma, the design tool", nameEditedAt: 1 });
   // an emptied Site cell is not a rename
   rowOf(s.library, "  Figma, the design tool ")[col("Site")] = "";
   const blanked = read(s.library);
@@ -143,7 +143,7 @@ test("a Category cell edited by hand is adopted as the user's choice, in any let
   const back = read(s.library);
   assert.equal(back.handEdits, 1);
   const r = byKey(back)[figma.key];
-  assert.deepEqual([r.category, r.subcategory, r.categorySource, r.categoryEditedAt, r.nameEditedAt, r.name], ["Blog", "AI", "user", NOW, 0, "Figma"]);
+  assert.deepEqual([r.category, r.subcategory, r.categorySource, r.categoryEditedAt, r.nameEditedAt, r.name], ["Blog", "AI", "user", 1, 0, "Figma"]);
   // a main category alone files it under that category's usual subcategory
   rowOf(s.library, "Figma")[col("Category")] = "Service";
   const main = byKey(read(s.library))[figma.key];
@@ -319,5 +319,53 @@ test("generated libraries survive the trip through the sheet, and through a shuf
     const back = read([s.library[0], ...body], s.sync);
     assert.deepEqual({ records: back.records, tombstones: back.tombstones }, state, `round ${round}`);
     assert.equal(back.handEdits, 0);
+  }
+});
+
+// ---- found in review ----
+
+test("a very long link makes the round trip like any other, live or deleted", () => {
+  const long = rec(`https://example.com/search?q=${"a".repeat(2100)}`, "Long link");
+  const goneLong = rec(`https://example.com/gone?q=${"b".repeat(2100)}`, "Long and gone");
+  const state = normalizeState({ records: [figma, long], tombstones: [{ key: goneLong.key, deletedAt: after(T0 + 5000, goneLong.editedAt), record: goneLong }] });
+  const s = toSheet(state);
+  const back = fromSheet({ library: asRead(s.library), sync: asRead(s.sync) }, NOW);
+  assert.equal(back.skipped, 0);
+  assert.deepEqual(normalizeState(back), state);
+});
+
+test("a page whose cells would not fit in a sheet cell is left out of the sheet, the same way every time", () => {
+  const huge = rec(`https://example.com/x?q=${"a".repeat(30000)}`, "Huge");
+  const goneHuge = rec(`https://example.com/y?q=${"b".repeat(30000)}`, "Huge and gone");
+  const state = normalizeState({ records: [figma, huge], tombstones: [{ key: goneHuge.key, deletedAt: after(T0 + 5000, goneHuge.editedAt), record: goneHuge }] });
+  const s = toSheet(state);
+  assert.deepEqual(s.library.map((r) => r[0]), ["Site", "Figma"]);
+  assert.equal(s.sync.length, 1);
+  for (const row of [...s.library, ...s.sync]) for (const c of row) assert.ok(String(c).length <= 50000);
+  // what is read back is written the same again: the row does not come and go
+  const back = fromSheet({ library: asRead(s.library), sync: asRead(s.sync) }, NOW);
+  assert.ok(sameCells(asRead(s.library), toSheet(merge(state, back), { order: back.order }).library));
+});
+
+test("a hand edit keeps the same stamp however often and whenever the row is read", () => {
+  const s = sheet();
+  rowOf(s.library, "Nielsen Norman")[col("Site")] = "Typed on phone";
+  rowOf(s.library, "Typed on phone")[col("Category")] = "Blog · AI";
+  const first = byKey(read(s.library, s.sync, NOW))[nng.key];
+  const later = byKey(read(s.library, s.sync, NOW + 3600000))[nng.key];
+  assert.deepEqual(later, first);
+  assert.deepEqual([first.nameEditedAt, first.categoryEditedAt], [nng.nameEditedAt + 1, 1]);
+  // so a rename or re-file made on the computer after the first read is not undone by reading the row again
+  const mine = applyEdit(merge(lib, { records: [first], tombstones: [] }).records.find((r) => r.key === nng.key), { name: "Renamed here", category: "Product", subcategory: "Dev tool" }, NOW + 60000);
+  const m = byKey(merge({ records: [mine], tombstones: [] }, read(s.library, s.sync, NOW + 3600000)))[nng.key];
+  assert.deepEqual([m.name, m.category, m.subcategory], ["Renamed here", "Product", "Dev tool"]);
+});
+
+test("a category typed on a phone with a hyphen, slash or bullet is understood", () => {
+  const s = sheet();
+  for (const text of ["Blog - AI", "Blog / AI", "Blog • AI", "blog – ai", "Blog > AI", "Blog | AI", "Blog·AI"]) {
+    rowOf(s.library, "Figma")[col("Category")] = text;
+    const r = byKey(read(s.library))[figma.key];
+    assert.deepEqual([r.category, r.subcategory, r.categorySource], ["Blog", "AI", "user"], text);
   }
 });

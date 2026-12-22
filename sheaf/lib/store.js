@@ -35,6 +35,14 @@ export function createStore(area) {
     async remove(keys) {
       await area.remove(keys.map((k) => PAGE + k));
     },
+    // The pages stored under `keys` right now: Map of key -> record, absent when not there.
+    async getMany(keys) {
+      const out = new Map();
+      if (!keys.length) return out;
+      const got = await area.get(keys.map((k) => PAGE + k));
+      for (const k of keys) if (got[PAGE + k]) out.set(k, clone(got[PAGE + k]));
+      return out;
+    },
     async all() {
       const everything = await area.get(null);
       return Object.keys(everything)

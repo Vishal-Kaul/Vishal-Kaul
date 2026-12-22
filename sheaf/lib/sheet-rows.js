@@ -31,7 +31,9 @@ export const FORMAT = 1;
 export const sheetTitle = () => `${PRODUCT_NAME} library`;
 
 const MAX_NAME = 300;
-const MAX_URL = 2048;
+// The most text one sheet cell holds. A page with a cell longer than this is not written
+// to the sheet at all (it stays on the computer that has it); whatever fits is read back.
+export const MAX_CELL = 50000;
 const MAX_TS = 8.64e15;
 const DAY = 86400000;
 const okTs = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= MAX_TS;
@@ -59,10 +61,11 @@ export function toSheet(state, { order } = {}) {
     if (pa === undefined || pb === undefined) return pa === pb ? newestFirst(a, b) : pa === undefined ? -1 : 1;
     return pa - pb;
   });
+  const fits = (row) => row.every((c) => String(c).length <= MAX_CELL);
   return {
     library: [
       [...LIBRARY_HEADER],
-      ...rows.map((r) => [r.name, r.url, label(r.category, r.subcategory), r.visits, day(r.savedAt), JSON.stringify(pack(r))]),
+      ...rows.map((r) => [r.name, r.url, label(r.category, r.subcategory), r.visits, day(r.savedAt), JSON.stringify(pack(r))]).filter(fits),
     ],
     sync: [
       [...SYNC_HEADER],
@@ -70,7 +73,7 @@ export function toSheet(state, { order } = {}) {
         t.record?.url || t.key,
         okTs(t.deletedAt) ? new Date(t.deletedAt).toISOString() : "",
         JSON.stringify({ v: FORMAT, k: t.key, d: t.deletedAt, r: t.record ? pack(t.record) : null }),
-      ]),
+      ]).filter(fits),
     ],
   };
 }
@@ -102,7 +105,7 @@ function parse(cell) {
 // A record from its machine cell, or null when the cell cannot be trusted to name a page.
 // Damaged numbers are repaired rather than believed.
 function unpack(o, now) {
-  if (!o || typeof o.u !== "string" || o.u.length > MAX_URL) return null;
+  if (!o || typeof o.u !== "string") return null;
   const key = normalizeUrl(o.u);
   if (!key) return null;
   const savedAt = okTs(o.sa) ? o.sa : okTs(o.lv) ? o.lv : now;
@@ -221,7 +224,7 @@ export function fromSheet(values, now) {
     const cells = row || [];
     if (!cells.some((c) => text(c))) return;
     const link = text(cells[at.link]);
-    const linkKey = link.length <= MAX_URL ? normalizeUrl(fixUrl(link)) : null;
+    const linkKey = normalizeUrl(fixUrl(link));
     const known = cells.map((c) => unpack(parse(c), now)).find(Boolean) || null;
     if (!known || (linkKey && linkKey !== known.key)) {
       // No machine data, or the link was changed to another page. The page the machine data
@@ -232,12 +235,15 @@ export function fromSheet(values, now) {
       return;
     }
     // A Site or Category cell that no longer says what the machine cell says was changed
-    // by a person after the extension last wrote the row: that is their edit, made now.
+    // by a person after the extension last wrote the row: that is their edit. It is
+    // stamped one later than the value it replaced, not with this computer's clock, so
+    // reading the same row twice, or on two computers, gives the same answer, and a
+    // rename made on a computer since then is not undone by an old cell.
     const r = { ...known };
     const site = text(cells[at.site]).slice(0, MAX_NAME);
     if (site && site !== text(r.name)) {
       r.name = site;
-      r.nameEditedAt = after(now, r.nameEditedAt);
+      r.nameEditedAt += 1;
       handEdits++;
     }
     const cat = sheetCategory(text(cells[at.category]));
@@ -245,7 +251,7 @@ export function fromSheet(values, now) {
       r.category = cat.category;
       r.subcategory = cat.subcategory;
       r.categorySource = "user";
-      r.categoryEditedAt = after(now, r.categoryEditedAt);
+      r.categoryEditedAt += 1;
       handEdits++;
     }
     r.editedAt = Math.max(r.editedAt, r.nameEditedAt, r.categoryEditedAt);

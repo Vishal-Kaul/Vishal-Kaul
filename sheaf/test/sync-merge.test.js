@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { merge, joinRecords, expireTombstones, normalizeState, TOMBSTONE_MS } from "../lib/sync-merge.js";
+import { merge, joinRecords, expireTombstones, newestDelete, normalizeState, TOMBSTONE_MS } from "../lib/sync-merge.js";
 import { newRecord, applyEdit, countVisit, revive, upgradeRecord, after } from "../lib/records.js";
 
 const DAY = 86400000;
@@ -127,6 +127,9 @@ test("a tombstone older than 90 days is dropped; a newer one is kept", () => {
   const fresh = { key: "https://example.com/b", deletedAt: now - 89 * DAY, record: null };
   assert.equal(TOMBSTONE_MS, 90 * DAY);
   const s = state([rec("https://example.com/c", 100, "A")], [old, fresh]);
+  // counted from the newest delete either copy knows of, never from a clock
+  assert.equal(newestDelete(s, null, state([], [{ key: "https://example.com/z", deletedAt: now, record: null }])), now);
+  assert.equal(newestDelete(s), now - 89 * DAY);
   const out = expireTombstones(s, now);
   assert.deepEqual(out.tombstones.map((t) => t.key), ["https://example.com/b"]);
   assert.equal(out.records.length, 1);

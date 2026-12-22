@@ -1,6 +1,6 @@
 import { upgradeRecord, revive, after } from "./records.js";
 import { mergeImport, mergeOne } from "./merge.js";
-import { merge, expireTombstones } from "./sync-merge.js";
+import { merge, expireTombstones, newestDelete } from "./sync-merge.js";
 
 // Every change to the library that is more than one write lives here, so the rules that
 // keep sync safe are in one place:
@@ -65,6 +65,14 @@ export async function importRecords(store, incoming, now) {
 
 const stateOf = async (store) => ({ records: await store.all(), tombstones: await store.tombstones() });
 
+const DAY = 86400000;
+// True when the page here comes from a save the deleting computer had not seen (its own
+// copy of the page was saved at another moment) and that save is not clearly older than
+// the delete. Clocks on two computers can disagree by hours, so "later" cannot be trusted
+// to the second: within a day, a page the user saved is kept.
+const savedUnseen = (mine, tomb) =>
+  typeof mine.savedAt === "number" && tomb.record?.savedAt !== mine.savedAt && mine.savedAt >= tomb.deletedAt - DAY;
+
 // Folds another copy of the library (what was read from the sheet) into this one and
 // returns the result, which is also what should be written back. Reads and writes the
 // store without waiting on anything else, so run it inside the service worker's queue.
@@ -72,9 +80,20 @@ const stateOf = async (store) => ({ records: await store.all(), tombstones: awai
 // Returns { state, added, removed, revived, changed, applied }.
 export async function applyRemote(store, remote, now, { confirm } = {}) {
   const local = await stateOf(store);
-  const state = merge(expireTombstones(local, now), expireTombstones({ records: remote?.records || [], tombstones: remote?.tombstones || [] }, now));
+  const theirs = { records: remote?.records || [], tombstones: remote?.tombstones || [] };
+  const ref = newestDelete(local, theirs);
+  const state = merge(expireTombstones(local, ref), expireTombstones(theirs, ref));
   const hadPage = new Map(local.records.map((r) => [r.key, r]));
   const hadTomb = new Map(local.tombstones.map((t) => [t.key, t]));
+  // A delete from elsewhere does not take a page that was saved here unseen by it: the
+  // page comes back as the user's later act, which then wins on every computer.
+  const theirTomb = new Map(theirs.tombstones.map((t) => [t.key, t]));
+  const kept = state.tombstones.filter((t) => hadPage.has(t.key) && theirTomb.has(t.key) && savedUnseen(hadPage.get(t.key), theirTomb.get(t.key)));
+  if (kept.length) {
+    const back = new Set(kept.map((t) => t.key));
+    state.tombstones = state.tombstones.filter((t) => !back.has(t.key));
+    state.records = [...state.records, ...kept.map((t) => revive(t.record, t.deletedAt, now))].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
   const live = new Set(state.records.map((r) => r.key));
   const dead = new Set(state.tombstones.map((t) => t.key));
   const putPages = state.records.filter((r) => !same(hadPage.get(r.key), r));
@@ -91,9 +110,16 @@ export async function applyRemote(store, remote, now, { confirm } = {}) {
     applied: true,
   };
   if (confirm && !(await confirm(summary))) return { ...summary, applied: false };
-  await store.putMany(putPages);
-  await store.putTombstones(putTombs);
-  await store.remove(dropPages);
-  await store.removeTombstones(dropTombs);
+  // The library page writes through its own queue, so a page may have changed since it
+  // was read above. Such a page is left exactly as it is now; the change it just got
+  // starts another sync, which merges it properly.
+  const touched = [...new Set([...putPages.map((r) => r.key), ...putTombs.map((t) => t.key), ...dropPages])];
+  const stored = await store.getMany(touched);
+  const moved = new Set(touched.filter((k) => !same(hadPage.get(k), stored.get(k))));
+  const steady = (k) => !moved.has(k);
+  await store.putMany(putPages.filter((r) => steady(r.key)));
+  await store.putTombstones(putTombs.filter((t) => steady(t.key)));
+  await store.remove(dropPages.filter(steady));
+  await store.removeTombstones(dropTombs.filter(steady));
   return summary;
 }

@@ -94,11 +94,21 @@ export function merge(local, remote) {
 // The same copy in its one canonical form: sorted, every record of today's shape.
 export const normalizeState = (state) => merge(state, null);
 
+// The newest delete any of the given copies knows of (0 when there is none).
+export function newestDelete(...states) {
+  let newest = 0;
+  for (const s of states) for (const t of s?.tombstones || []) if (num(t?.deletedAt) !== null && t.deletedAt > newest) newest = t.deletedAt;
+  return newest;
+}
+
 // Tombstones are kept 90 days, long enough for every device to hear of the delete.
 // Dropping one can only ever bring a page back, never remove one.
-export function expireTombstones(state, now) {
+//   ref: the time the 90 days are counted back from. Pass newestDelete() of the copies
+//   being merged, not this computer's clock: every computer then drops the same
+//   tombstones, even one whose clock is years wrong.
+export function expireTombstones(state, ref) {
   return {
     records: state.records,
-    tombstones: state.tombstones.filter((t) => t.deletedAt >= now - TOMBSTONE_MS),
+    tombstones: state.tombstones.filter((t) => t.deletedAt >= ref - TOMBSTONE_MS),
   };
 }

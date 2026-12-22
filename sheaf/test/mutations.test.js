@@ -239,9 +239,9 @@ test("applyRemote folds a remote copy into the store: writes first, removes only
       newRecord({ url: "https://example.com/new", name: "New", category: "Blog", subcategory: "Design", categorySource: "rules" }, 2000, "other"),
       newRecord({ url: "https://example.com/c", name: "Back", category: "Blog", subcategory: "Design", categorySource: "rules" }, 3000, "other"),
     ],
-    tombstones: [{ key: b.key, deletedAt: 4000, record: null }, { key: "https://example.com/never", deletedAt: 10, record: null }],
+    tombstones: [{ key: b.key, deletedAt: 3 * 86400000, record: null }, { key: "https://example.com/never", deletedAt: 10, record: null }],
   };
-  const out = await applyRemote(store, remote, 5000);
+  const out = await applyRemote(store, remote, 4 * 86400000);
   assert.deepEqual((await store.all()).map((r) => r.key).sort(), ["https://example.com/a", "https://example.com/c", "https://example.com/new"]);
   const tombs = await store.tombstones();
   assert.deepEqual(tombs.map((t) => t.key).sort(), ["https://example.com/b", "https://example.com/never"]);
@@ -249,16 +249,95 @@ test("applyRemote folds a remote copy into the store: writes first, removes only
   assert.deepEqual([out.added, out.removed, out.revived], [1, 1, 1]);
   assert.deepEqual(out.state.records.map((r) => r.key), ["https://example.com/a", "https://example.com/c", "https://example.com/new"]);
   // an empty or missing remote copy changes nothing: it never means "delete everything"
-  const again = await applyRemote(store, { records: [], tombstones: [] }, 6000);
+  const again = await applyRemote(store, { records: [], tombstones: [] }, 5 * 86400000);
   assert.deepEqual([again.added, again.removed, again.revived, again.changed], [0, 0, 0, 0]);
   assert.equal((await store.all()).length, 3);
 });
 
-test("applyRemote drops tombstones older than 90 days", async () => {
+test("applyRemote drops tombstones 90 days older than the newest delete, whatever this computer's clock says", async () => {
+  const DAY = 86400000;
+  const base = 200 * DAY;
+  const remote = { records: [], tombstones: [{ key: "https://example.com/newest", deletedAt: base, record: null }] };
+  const states = [];
+  for (const clock of [base, base + 5 * 365 * DAY, base - 10 * 365 * DAY]) {
+    const { store } = await fresh();
+    await store.putTombstones([{ key: "https://example.com/old", deletedAt: base - 91 * DAY }, { key: "https://example.com/recent", deletedAt: base - 5 * DAY }]);
+    const out = await applyRemote(store, remote, clock);
+    assert.deepEqual((await store.tombstones()).map((t) => t.key).sort(), ["https://example.com/newest", "https://example.com/recent"]);
+    states.push(out.state);
+  }
+  assert.deepEqual(states[1], states[0]);
+  assert.deepEqual(states[2], states[0]);
+});
+
+const page = (url, at, dev = "other", name = "A page") => newRecord({ url, name, category: "Blog", subcategory: "Design", categorySource: "rules" }, at, dev);
+
+test("applyRemote: a page saved here that the deleting computer never saw is kept, even when that computer's clock is hours ahead", async () => {
+  const HOUR = 3600000;
+  const T = 100 * 86400000;
   const { store } = await fresh();
-  const now = 200 * 86400000;
-  await store.putTombstones([{ key: "https://example.com/old", deletedAt: now - 91 * 86400000 }, { key: "https://example.com/recent", deletedAt: now - 5 * 86400000 }]);
-  const out = await applyRemote(store, { records: [], tombstones: [] }, now);
-  assert.deepEqual((await store.tombstones()).map((t) => t.key), ["https://example.com/recent"]);
-  assert.deepEqual(out.state.tombstones.map((t) => t.key), ["https://example.com/recent"]);
+  // the other computer, three hours fast, saved the page long ago and has now deleted it
+  const theirs = page(U, T - 30 * 86400000);
+  const remote = { records: [], tombstones: [{ key: U, deletedAt: T + 3 * HOUR, record: theirs }] };
+  // ten minutes later this computer, which never had the page, saves it
+  await savePage(store, { url: U, signals: sig(U) }, T + 10 * 60000);
+  const out = await applyRemote(store, remote, T + 11 * 60000);
+  const kept = await store.get(U);
+  assert.ok(kept, "the page saved here is still here");
+  assert.ok(kept.editedAt > T + 3 * HOUR, "and it now outranks the delete everywhere");
+  assert.equal(await store.getTombstone(U), null);
+  assert.equal(out.removed, 0);
+  assert.deepEqual(out.state.records.map((r) => r.key), [U]);
+  assert.deepEqual(out.state.tombstones, []);
+  assert.equal(kept.savedAt, theirs.savedAt); // with the history the delete carried
+});
+
+test("applyRemote: a delete still removes a page this computer got from the other one, and one saved here long before", async () => {
+  const T = 100 * 86400000;
+  // the same page on both, visited here a minute before it was deleted there
+  const a = await fresh();
+  const shared = page(U, T - 3600000);
+  await a.store.put(shared);
+  await onTabUrl({}, 1, U, T - 60000, a.store);
+  let out = await applyRemote(a.store, { records: [], tombstones: [{ key: U, deletedAt: T, record: shared }] }, T + 1000);
+  assert.equal(out.removed, 1);
+  assert.equal(await a.store.get(U), null);
+  // saved here on its own, months before the delete
+  const b = await fresh();
+  await savePage(b.store, { url: U, signals: sig(U) }, T - 60 * 86400000);
+  out = await applyRemote(b.store, { records: [], tombstones: [{ key: U, deletedAt: T, record: page(U, T - 90 * 86400000) }] }, T + 1000);
+  assert.equal(out.removed, 1);
+  assert.equal(await b.store.get(U), null);
+});
+
+test("applyRemote: a write from the library page that lands while the merge is working is not overwritten", async () => {
+  const area = memoryArea();
+  const store = createStore(area);
+  const V = "https://example.com/b";
+  await store.putMany([page(U, 1000, "me", "Old name"), page(V, 1000, "me", "Other")]);
+  const first = await store.get(U);
+  const remote = {
+    records: [{ ...first, visitsBy: { ...first.visitsBy, other: 1 }, visits: 2 }],
+    tombstones: [{ key: V, deletedAt: 5000, record: await store.get(V) }],
+  };
+  // the library page has its own queue: its writes can land right after the merge has read
+  let hit = false;
+  const racing = { ...store, async tombstones() {
+    const t = await store.tombstones();
+    if (!hit) {
+      hit = true;
+      await store.put(applyEdit(await store.get(U), { name: "Renamed in the library" }, 6000));
+      await store.put(applyEdit(await store.get(V), { name: "Edited after that delete" }, 6000));
+    }
+    return t;
+  } };
+  await applyRemote(racing, remote, 7000);
+  assert.equal((await store.get(U)).name, "Renamed in the library");
+  const v = await store.get(V);
+  assert.equal(v.name, "Edited after that delete");
+  assert.equal(await store.getTombstone(V), null, "a page is never both live and deleted");
+  // the next merge, with nothing in the way, finishes the job
+  await applyRemote(store, remote, 8000);
+  assert.deepEqual([(await store.get(U)).name, (await store.get(U)).visits], ["Renamed in the library", 2]);
+  assert.equal((await store.get(V)).name, "Edited after that delete"); // the edit is later than the delete
 });

@@ -81,11 +81,14 @@ const isoDate = (v) => (ISO_DATE.test(String(v ?? "").trim()) ? String(v).trim()
 const unguard = (c) => (typeof c === "string" ? c.replace(/^'(?=[=+\-@])/, "") : c);
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
+// One cell holding both: "Product · Design tool". A phone keyboard has no middle dot on its
+// first layer, so a bullet, or a hyphen, dash, slash, bar or ">" with spaces round it, also counts.
+const BOTH = /\s*[·•]\s*|\s+[-–—/|>]\s+/;
 // Accepts "Product" + "Design tool", any letter case, or one cell holding "Product · Design tool".
 export function sheetCategory(category, subcategory) {
   let main = String(category ?? "").trim();
   let sub = String(subcategory ?? "").trim();
-  if (!sub && main.includes("·")) [main, sub] = main.split("·").map((p) => p.trim());
+  if (!sub && BOTH.test(main)) [main, sub] = main.split(BOTH).map((p) => p.trim());
   main = MAIN.find((m) => same(m, main));
   if (!main) return {};
   return { category: main, subcategory: SUBS[main].find((x) => same(x, sub)) || (sub ? undefined : DEFAULT_SUB[main]) };
