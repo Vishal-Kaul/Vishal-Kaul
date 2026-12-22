@@ -65,6 +65,39 @@ a { color: inherit; }
 #export-menu button:hover { background: var(--color-row-hover); }
 #export-menu button:focus-visible { outline-offset: -2px; }
 
+/* ---- the Google line: under the top bar, the same height whatever it says ---- */
+#syncbar {
+  height: 52px; padding: 0 40px; border-bottom: 1px solid var(--color-rule);
+  display: flex; align-items: center; color: var(--color-ink-2);
+}
+#sync { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; }
+#sync-acts { display: inline-flex; flex: none; }
+#sync-acts:empty { display: none; }
+#sync-line { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+#sync-links { display: inline-flex; align-items: center; flex: none; margin-left: auto; white-space: nowrap; }
+#sync-status { color: var(--color-ink); font-weight: 500; }
+#sync-status .sep { font-weight: 400; }
+#sync-note { color: var(--color-ink-2); min-width: 0; }
+#sync-status:not([hidden]) ~ #sync-note { margin-left: 14px; color: var(--color-ink-3); }
+/* The mark before the words: full when in step, hollow while waiting, vermilion when it needs you. */
+#sync-dot { flex: none; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; border: 1.5px solid var(--color-control); }
+#sync-dot.ok { background: var(--color-success); border-color: var(--color-success); }
+#sync-dot.alert { background: var(--color-accent); border-color: var(--color-accent); }
+.btn {
+  height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--color-ink);
+  background: var(--color-ink); color: var(--color-on-ink); font-weight: 500; white-space: nowrap;
+}
+.btn:hover { background: var(--color-ink-raised); border-color: var(--color-ink-raised); }
+.btn.plain { background: var(--color-sheet); border-color: var(--color-control); color: var(--color-ink); }
+.btn.plain:hover { background: var(--color-white); border-color: var(--color-ink); }
+#sync-links button, #sync-links a {
+  border: 0; background: none; padding: 0; color: inherit;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+#sync-links button:hover, #sync-links a:hover { color: var(--color-ink); }
+/* A ring this close to the words stays clear of the dot between them. */
+#sync-links button:focus-visible, #sync-links a:focus-visible { border-radius: 4px; outline-offset: 1px; }
+
 main { padding: 20px 40px 40px; }
 
 /* ---- tabs, notice, range ---- */
@@ -109,8 +142,7 @@ main { padding: 20px 40px 40px; }
   border: 0; background: none; padding: 0; font-weight: 500; color: var(--color-ink);
   text-decoration: underline; text-underline-offset: 2px;
 }
-#notice button:focus-visible, #ai-prompt button:focus-visible, .bulk button:focus-visible, #backup-toggle:focus-visible,
-#sync button:focus-visible, #sync a:focus-visible {
+#notice button:focus-visible, #ai-prompt button:focus-visible, .bulk button:focus-visible, #backup-toggle:focus-visible {
   border-radius: 4px; outline-offset: 3px;
 }
 #notice button:focus-visible { outline-offset: -1px; }
@@ -257,32 +289,27 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   flex-wrap: wrap; gap: 8px 24px; font: 400 12px/16px "Instrument Sans", system-ui, sans-serif; color: var(--color-ink-3);
 }
 /* The left side takes the room and wraps inside itself; the arrows on the right are pinned
-   to the first line. The Google line comes last, so when its text changes length it is
-   the only thing that can move. */
+   to the first line. */
 #settings .left {
   display: flex; align-items: center; align-content: flex-start; flex-wrap: wrap; gap: 6px 24px;
   flex: 1 1 0; min-width: 0; padding-block: 6px; align-self: flex-start;
 }
 #settings .right { display: flex; align-items: center; gap: 16px; margin-left: auto; align-self: flex-start; }
-#sync { display: inline-flex; align-items: center; white-space: nowrap; }
-#sync-line, #sync-links { display: inline-flex; align-items: center; }
-#sync button, #sync a {
-  border: 0; background: none; padding: 0; color: inherit;
-  text-decoration: underline; text-underline-offset: 2px;
-}
-#sync button:hover, #sync a:hover { color: var(--color-ink); }
-/* A ring this close to the words stays clear of the dots on either side. */
-#sync button:focus-visible, #sync a:focus-visible { outline-offset: 1px; }
 #backup-toggle { border: 0; background: none; padding: 0; text-align: left; color: inherit; }
 #backup-toggle .state { text-decoration: underline; text-underline-offset: 2px; }
 #backup-toggle:hover .state { color: var(--color-ink); }
 
 /* ---- narrower windows ---- */
 @media (max-width: 1100px) {
-  #topbar, main { padding-inline: 20px; }
+  #topbar, #syncbar, main { padding-inline: 20px; }
   #topbar .left { gap: 24px; }
   .hint { display: none; }
   .search { flex: 1 1 360px; max-width: 360px; }
+}
+
+/* ---- the Google line keeps to what fits: the longer words are for a wide window ---- */
+@media (max-width: 900px) {
+  #sync-note .more { display: none; }
 }
 
 /* ---- the tab row needs the full width: range and arrows move above it ---- */
@@ -327,14 +354,14 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .row.editing > .c-visits { display: none; }
   .row.editing { grid-template-areas: "check name name" "check link link" "check cat cat"; }
 
-  /* The Google line gets the last row of the footer to itself: what it says on one line,
-     what can be pressed on the next. */
+  /* The Google line is two rows of fixed height: what it says, then what can be pressed. */
+  #syncbar { height: auto; padding: 10px 16px 8px; }
+  #sync { flex-wrap: wrap; align-content: flex-start; gap: 6px 16px; min-height: 64px; }
+  #sync-line { order: -1; flex: 1 0 100%; min-height: 18px; white-space: normal; }
+  #sync-links { margin-left: 0; min-height: 40px; }
+  #sync .btn { height: 40px; }
+
   #settings .left { display: contents; }
-  #sync { order: 1; flex: 1 0 100%; flex-wrap: wrap; align-content: flex-start; margin-top: 4px; min-height: 56px; }
-  #sync-line { flex: 1 0 100%; white-space: normal; }
-  #sync-links > .lead, #sync-tailsep { display: none; }
-  /* Words with nothing to press beneath them sit where the control's words were. */
-  #sync-line:has(+ #sync-links:empty) { min-height: 40px; }
 }
 
 /* ---- touch: small controls get a finger-sized target without changing their look ---- */
@@ -344,5 +371,5 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .toplink { height: 40px; }
   .row.body > .c-link a { padding-block: 6px; margin-block: -6px; }
   #backup-toggle { padding-block: 12px; margin-block: -12px; }
-  #sync button, #sync a { display: inline-flex; align-items: center; min-height: 40px; }
+  #sync-links button, #sync-links a { display: inline-flex; align-items: center; min-height: 40px; }
 }

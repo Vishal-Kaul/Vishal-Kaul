@@ -9,7 +9,7 @@ import { deletePages, restorePages, importRecords } from "../lib/mutations.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
 import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
-import { shortcutLabel } from "../shared/shortcut.js";
+import { shortcutKeys } from "../shared/shortcut.js";
 
 const $ = (id) => document.getElementById(id);
 const sep = () => el("span", { class: "sep", text: " · " });
@@ -152,12 +152,12 @@ const DAY_MS = 86400000;
 const shortDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
 function backupStatus() {
-  if (meta.backupFailedAt) return "Last backup failed";
-  if (meta.backupSkippedAt) return `Skipped ${shortDate(meta.backupSkippedAt)} (library shrank)`;
-  if (meta.lastBackupAt) return `Last backup ${shortDate(meta.lastBackupAt)}`;
+  if (meta.backupFailedAt) return "the last one failed";
+  if (meta.backupSkippedAt) return `skipped ${shortDate(meta.backupSkippedAt)} (library shrank)`;
+  if (meta.lastBackupAt) return `last written ${shortDate(meta.lastBackupAt)}`;
   if (nextBackupAt == null) return "";
   const days = Math.ceil((nextBackupAt - Date.now()) / DAY_MS);
-  return days <= 0 ? "first backup today" : `first backup in ${days} ${days === 1 ? "day" : "days"}`;
+  return days <= 0 ? "first one today" : `first one in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
 const rowHandlers = {
@@ -228,12 +228,19 @@ async function reloadWhenIdle() {
   if (editingKey === null) await load();
 }
 
+// The weekly file is a spare copy and nothing more: the name says what it is and where it
+// goes, so nobody reads it as "my sites are only backed up once a week".
+const BACKUP_NAME = "Spare copy file in Downloads, once a week";
 function renderBackup() {
   const on = meta.settings.backup;
   const status = on ? backupStatus() : "";
+  const shape = `${on}|${status}`;
+  // Rebuilt only when it changed: a sync with nothing new touches nothing on the page.
+  if ($("backup-toggle").dataset.shape === shape) return;
+  $("backup-toggle").dataset.shape = shape;
   $("backup-toggle").setAttribute("aria-checked", String(on));
   $("backup-toggle").replaceChildren(
-    el("span", { class: "state", text: `Weekly backup: ${on ? "on" : "off"}` }),
+    el("span", { class: "state", text: `${BACKUP_NAME}: ${on ? "on" : "off"}` }),
     ...(status ? [sep(), status] : []),
   );
 }
@@ -311,19 +318,19 @@ async function toggleBackup() {
   }
 }
 
-// ---- Google sync: one line of text in the footer ----
+// ---- Google sync: one line under the top bar ----
 // The worker does the syncing (sync/engine.js). This page asks it for the status, hears
 // when the status changes, and sends the three things a person can ask for.
 const SYNCING_AFTER_MS = 800;
 let syncStatus = null; // the worker's last answer; null until the first one
-let connecting = false; // Google's sign-in window is open
-let awaitingJoin = false; // connected from here with sites already saved: say what the first sync did
+let connecting = false; // this page asked for Google's sign-in window and is waiting
+let awaitingJoin = false; // connected with sites already saved: say what the first sync did
 let syncFocus = false; // the keyboard was on the line when its control went away
 let syncShape = "";
 let syncingTimer = null;
 let syncHeard = 0; // how many times the worker has announced a change
-// One sentence the line itself says for a few seconds, right where the control was
-// pressed (the notice beside the tabs can be a long scroll away from the footer).
+let failShown = 0; // the failed sign-in already put into words (its time)
+// One sentence the line itself says for a few seconds, right beside the control that was pressed.
 let syncSaid = null; // { text, timer }
 function unsay() { clearTimeout(syncSaid?.timer); syncSaid = null; }
 function say(text, ms = 6000) {
@@ -342,19 +349,30 @@ function ago(t) {
   return relative.format(-Math.floor(s / (DAY_MS / 1000)), "day");
 }
 
-// What the line says and offers: { text, when, act: [label, handler], open: url, off }.
-//   tail: the words come after the control, so the control stays where it was pressed
+// The quiet words after the status. `more` is left out where the window is narrow.
+const NOTES = {
+  // not connected: where the sites are now, and what connecting is for
+  local: { lead: "Your sites are kept on this computer only.", more: " Connect to keep them in your own Google Sheet, on every device." },
+  // connected and up to date: the sync is live, nothing waits for a weekly run
+  live: { more: "Every save, edit and delete goes to your sheet within seconds" },
+};
+
+// What the line says and offers:
+//   act   [label, handler, kind]: the one button, first on the line ("primary" is the solid one)
+//   dot   ok | busy | wait | alert: the mark before the words
+//   text  the status, read out when it changes;  when: a time shown after it
+//   note  a key of NOTES;  open: the sheet's address;  off: Disconnect is offered
 function syncView() {
   const s = syncStatus;
-  if (connecting) return { text: "Connecting…" };
-  if (!s?.connected) return { act: ["Connect Google", syncConnect], ...(syncSaid ? { text: syncSaid.text, tail: true } : {}) };
+  if (connecting || s?.connecting) return { dot: "busy", text: "Connecting…" };
+  if (!s?.connected) return { act: ["Connect Google", syncConnect, "primary"], ...(syncSaid ? { text: syncSaid.text } : { note: "local" }) };
   const rest = { open: s.sheetUrl, off: true };
-  if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect], ...rest };
-  if (s.paused) return { text: `Sync paused · it would remove ${s.paused.removed} of ${sites(s.paused.total)}`, act: ["Go ahead", syncGoAhead], off: true };
-  if (syncSaid) return { text: syncSaid.text, ...rest };
-  if (s.state === "offline" || s.state === "error") return { text: "Not synced yet · will retry", ...rest };
-  if (s.state === "syncing" || !s.lastSyncAt) return { text: "Syncing…", ...rest };
-  return { text: "Synced with Google", when: s.lastSyncAt, ...rest };
+  if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect, "primary"], dot: "alert", text: "Google needs you to sign in again", ...rest };
+  if (s.paused) return { act: ["Go ahead", syncGoAhead, "plain"], dot: "alert", text: `Sync paused · it would remove ${s.paused.removed} of ${sites(s.paused.total)}`, off: true };
+  if (syncSaid) return { dot: "ok", text: syncSaid.text, ...rest };
+  if (s.state === "offline" || s.state === "error") return { dot: "wait", text: "Not synced yet · will retry", ...rest };
+  if (s.state === "syncing" || !s.lastSyncAt) return { dot: "busy", text: "Syncing…", ...rest };
+  return { dot: "ok", text: "Synced with Google", when: s.lastSyncAt, note: "live", ...rest };
 }
 
 function renderSync() {
@@ -362,39 +380,49 @@ function renderSync() {
   const v = syncView();
   const root = $("sync");
   root.hidden = false;
-  root.classList.toggle("tail", !!v.tail);
-  const lineLast = root.lastElementChild === $("sync-line");
-  if (!!v.tail !== lineLast) root[v.tail ? "append" : "prepend"]($("sync-line"));
-  $("sync-tailsep").hidden = !v.tail;
-  $("sync-line").hidden = !v.text;
-  // The words are a live region; the time beside them is not, so a minute passing is not read out.
+  $("sync-dot").hidden = !v.dot;
+  if ($("sync-dot").className !== (v.dot || "")) $("sync-dot").className = v.dot || "";
+  // The words are a live region; the time and the note beside them are not, so a minute
+  // passing is not read out.
   if ($("sync-status").textContent !== (v.text || "")) {
     $("sync-status").replaceChildren(...(v.text || "").split(" · ").flatMap((t, i) => (i ? [sep(), t] : [t])));
   }
+  $("sync-status").hidden = !v.text;
   $("sync-when").hidden = !v.when;
   if (v.when) {
     const time = $("sync-when").querySelector("time");
     const text = ago(v.when);
     if (time.textContent !== text) time.textContent = text;
-    time.dateTime = new Date(v.when).toISOString();
+    // Written only when it changed: a sync with nothing new touches nothing on the page.
+    const iso = new Date(v.when).toISOString();
+    if (time.dateTime.slice(0, 16) !== iso.slice(0, 16)) time.dateTime = iso;
   }
+  const note = $("sync-note");
+  note.hidden = !v.note;
+  if (note.dataset.note !== (v.note || "")) {
+    note.dataset.note = v.note || "";
+    const words = NOTES[v.note] || {};
+    note.replaceChildren(...[words.lead && el("span", { class: "lead", text: words.lead }), words.more && el("span", { class: "more", text: words.more })].filter(Boolean));
+  }
+  const acts = $("sync-acts");
   const links = $("sync-links");
-  const shape = [v.text ? "text" : "", v.tail ? "tail" : "", v.act?.[0], v.open, v.off].join("|");
+  const shape = [v.act?.[0], v.open, v.off].join("|");
   if (shape === syncShape) return;
   // The controls are rebuilt only when they change, and the keyboard stays on the line.
-  const had = links.contains(document.activeElement) ? document.activeElement.id : null;
+  const had = root.contains(document.activeElement) ? document.activeElement.id : null;
   if (document.activeElement !== document.body && !had) syncFocus = false;
   syncShape = shape;
-  const parts = [
-    v.act && el("button", { type: "button", id: "sync-act", text: v.act[0], onclick: v.act[1] }),
+  const act = v.act && el("button", { type: "button", id: "sync-act", class: `btn ${v.act[2]}`, text: v.act[0], onclick: v.act[1] });
+  const quiet = [
     v.open && el("a", { id: "sync-open", href: v.open, target: "_blank", rel: "noopener", text: "Open sheet" }),
     v.off && el("button", { type: "button", id: "sync-off", text: "Disconnect", onclick: syncDisconnect }),
   ].filter(Boolean);
-  links.replaceChildren(...parts.flatMap((p, i) => [i || (v.text && !v.tail) ? el("span", { class: i ? "sep" : "sep lead", text: " · " }) : null, p]).filter(Boolean));
+  acts.replaceChildren(...(act ? [act] : []));
+  links.replaceChildren(...quiet.flatMap((p, i) => [i ? sep() : null, p]).filter(Boolean));
   if (had || syncFocus) {
     // During the first sync the sheet's link is not there yet: wait for it.
     const first = syncStatus?.connected && syncStatus.state === "syncing" && !syncStatus.lastSyncAt;
-    const next = (had && links.querySelector(`#${had}`)) || (first ? null : parts[0]);
+    const next = (had && root.querySelector(`#${had}`)) || (first ? null : act || quiet[0]);
     next?.focus({ preventScroll: true }); // the page stays where the reader has it
     syncFocus = !next;
   }
@@ -406,6 +434,8 @@ function setSync(status) {
   clearTimeout(syncingTimer);
   const shown = syncStatus;
   const settled = shown?.connected && shown.state !== "syncing" && shown.lastSyncAt;
+  // A sign-in another page started (the toolbar popup) is followed here as well.
+  if (status.connecting && !connecting && !shown?.connecting) { awaitingJoin = records.length > 0; unsay(); }
   if (status.state === "syncing" && settled && !connecting) {
     syncingTimer = setTimeout(() => { syncStatus = status; renderSync(); }, SYNCING_AFTER_MS);
     return;
@@ -414,7 +444,7 @@ function setSync(status) {
   // news about the sync itself comes before a sentence about something already done
   if (status.connected && status.state !== "idle") unsay();
   renderSync();
-  if (!status.connected) awaitingJoin = false;
+  if (!status.connected) { if (!status.connecting && !connecting) awaitingJoin = false; sayFailed(status); }
   else if (awaitingJoin && status.state === "idle" && status.lastSyncAt) {
     awaitingJoin = false;
     const { received = 0, sent = 0 } = status.joined || {};
@@ -423,6 +453,15 @@ function setSync(status) {
       : sent ? `Sent your ${sites(sent)} to Google.` : "";
     if (text) say(text, 10000);
   }
+}
+
+// A sign-in that did not go through, whichever page asked for it, is said once.
+const FAILED = { cancelled: "Sign-in was cancelled", offline: "Couldn't reach Google" };
+function sayFailed(status) {
+  const f = status?.connectFailed;
+  if (!f || status.connecting || connecting || f.at === failShown) return;
+  failShown = f.at;
+  say(FAILED[f.error] || "Couldn't connect to Google");
 }
 
 async function syncConnect() {
@@ -441,14 +480,15 @@ async function syncConnect() {
   if (r?.ok) { if (syncHeard !== heard && syncStatus?.connected) renderSync(); else setSync(r); return; }
   awaitingJoin = false;
   if (r) syncStatus = r;
-  say(r?.error === "cancelled" ? "Sign-in was cancelled" : r?.error === "offline" ? "Couldn't reach Google" : "Couldn't connect to Google");
+  if (r?.connectFailed) { failShown = 0; sayFailed(r); }
+  else say(FAILED[r?.error] || "Couldn't connect to Google");
 }
 
 async function syncDisconnect() {
   const r = await ask({ type: "sync-disconnect" });
   if (!r) { say("Couldn't disconnect"); return; }
   setSync(r);
-  say("Disconnected. The sheet and your library were both kept.", 8000);
+  say("Disconnected. Your sheet and library were both kept.", 8000);
 }
 
 async function syncGoAhead() {
@@ -688,9 +728,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 $("product-name").textContent = PRODUCT_NAME;
 document.title = PRODUCT_NAME;
 async function showShortcut() {
-  const keys = await shortcutLabel();
-  // "Alt+Shift+S" becomes three keycaps; a Mac's "⌥⇧S" is one.
-  const caps = keys.split("+").flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
+  // The built-in keys are three keycaps, "Option / Alt", "Shift", "S"; keys chosen in Chrome are shown as set.
+  const caps = (await shortcutKeys()).flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
   $("shortcut-hint").replaceChildren("Press ", ...caps.filter(Boolean), " on any tab to save it");
 }
 

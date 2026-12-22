@@ -219,45 +219,58 @@ test("undoing a 3,000-row delete is one quick write", async () => {
   await page.close();
 });
 
-test("the header hint shows the real shortcut, or the built-in keys when Chrome assigned none", async () => {
+test("the header hint shows Option / Alt, Shift, S on every computer, and keys chosen in Chrome as they are set", async () => {
+  const builtIn = "Press Option / Alt+Shift+S on any tab to save it";
+  const hint = async (page) => (await page.innerText("#shortcut-hint")).replace(/\s+/g, " ");
   let page = await openLibrary();
-  assert.equal(await page.innerText("#shortcut-hint"), "Press Alt+Shift+S on any tab to save it");
+  assert.equal(await hint(page), builtIn);
+  assert.deepEqual(await page.locator("#shortcut-hint kbd").allInnerTexts(), ["Option / Alt", "Shift", "S"]);
   await page.close();
 
+  // a Mac reads the same words: its key says "option", a Windows key says "Alt"
   page = await openLibrary(() => {
     Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: "macOS" }) });
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "⌥⇧S" }];
   });
-  assert.equal(await page.innerText("#shortcut-hint"), "Press ⌥⇧S on any tab to save it");
+  assert.equal(await hint(page), builtIn);
   await page.close();
 
   page = await openLibrary(() => {
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
   });
-  assert.equal(await page.innerText("#shortcut-hint"), "Press Alt+Shift+S on any tab to save it");
+  assert.equal(await hint(page), builtIn);
+  await page.close();
+
+  page = await openLibrary(() => {
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }];
+  });
+  assert.deepEqual(await page.locator("#shortcut-hint kbd").allInnerTexts(), ["Ctrl", "Shift", "Y"]);
   await page.close();
 });
 
-test("the footer says when the first backup is due, when one failed, and when the last one ran", async () => {
+test("the footer names the weekly file for what it is, a spare copy in Downloads, and says when it was last written", async () => {
   const { worker } = env;
   const setMeta = (patch) => worker.evaluate((p) => self.__sheaf.store.setMeta(p), patch);
   const footer = (page, re) => page.waitForFunction(
     (src) => new RegExp(src).test(document.getElementById("backup-toggle").textContent), re.source);
   await setMeta({ lastBackupAt: null, backupFailedAt: null, backupSkippedAt: null });
   const page = await openLibrary();
-  await footer(page, /^Weekly backup: on · first backup in 1 day$/);
+  await footer(page, /^Spare copy file in Downloads, once a week: on · first one in 1 day$/);
 
   await setMeta({ backupFailedAt: Date.now() });
-  await footer(page, /^Weekly backup: on · Last backup failed$/);
+  await footer(page, /^Spare copy file in Downloads, once a week: on · the last one failed$/);
 
   const result = await worker.evaluate(() => self.__sheaf.backupNow());
   assert.equal(result.status, "done");
   const when = await page.evaluate(() => new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" }));
-  await footer(page, new RegExp(`^Weekly backup: on · Last backup ${when}$`));
+  await footer(page, new RegExp(`^Spare copy file in Downloads, once a week: on · last written ${when}$`));
 
   await page.locator("#backup-toggle").click();
-  await footer(page, /^Weekly backup: off$/);
+  await footer(page, /^Spare copy file in Downloads, once a week: off$/);
   await page.locator("#backup-toggle").click();
-  await footer(page, /^Weekly backup: on · Last backup/);
+  await footer(page, /^Spare copy file in Downloads, once a week: on · last written/);
+  // nothing on the page can be read as "my sites are only backed up once a week"
+  assert.doesNotMatch(await page.locator("body").innerText(), /weekly backup|backup:/i);
   await page.close();
 });
 

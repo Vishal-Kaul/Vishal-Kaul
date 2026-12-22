@@ -36,6 +36,13 @@
     </span>
   </div>
 </header>
+<section id="syncbar" aria-label="Google">
+  <div id="sync" hidden>
+    <span id="sync-acts"></span>
+    <span id="sync-line"><span id="sync-dot" aria-hidden="true" hidden></span><span id="sync-status" role="status"></span><span id="sync-when" hidden><span class="sep"> · </span><time></time></span><span id="sync-note" hidden></span></span>
+    <span id="sync-links"></span>
+  </div>
+</section>
 <main>
   <div id="tabrow">
     <div id="tabs" role="group" aria-label="Categories"></div>
@@ -53,10 +60,6 @@
     <div class="left">
       <button type="button" id="backup-toggle" role="switch"></button>
       <span id="ai-prompt" hidden></span>
-      <span id="sync" hidden>
-        <span id="sync-line"><span id="sync-tailsep" class="sep" hidden> · </span><span id="sync-status" role="status"></span><span id="sync-when" hidden><span class="sep"> · </span><time></time></span></span>
-        <span id="sync-links"></span>
-      </span>
     </div>
     <div class="right" id="pager-bottom" hidden>
       <span id="range-bottom" class="range"></span>

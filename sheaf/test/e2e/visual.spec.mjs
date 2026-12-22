@@ -193,7 +193,7 @@ test("the category keeps its words and separator as real text", async () => {
 
 test("the shortcut is shown as keycaps", async () => {
   const page = await open(1280, 800);
-  assert.deepEqual(await page.locator("#shortcut-hint kbd").allInnerTexts(), ["Alt", "Shift", "S"]);
+  assert.deepEqual(await page.locator("#shortcut-hint kbd").allInnerTexts(), ["Option / Alt", "Shift", "S"]);
   await page.close();
 });
 
