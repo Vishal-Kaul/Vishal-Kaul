@@ -136,6 +136,12 @@ test("the library as it was is kept before the first merge, once, and not overwr
   assert.equal((await b.sync.status()).state, "idle");
   assert.deepEqual(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), snap);
   assert.equal(backups, 1, "the first merge with this sheet happened once");
+  // even if the worker had died before noting that the merge was done, the copy taken
+  // first is the true "before": a repeat must not replace it with the merged library
+  await b.store.setMeta({ syncedSheetId: null });
+  await b.syncNow();
+  assert.deepEqual(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), snap);
+  assert.equal((await b.store.getMeta()).syncedSheetId, theSheet(fake).id);
 });
 
 test("the copy kept before the first merge is dropped after 30 days", async () => {
@@ -331,6 +337,7 @@ test("a save that lands while the sheet is being written goes up with the next s
   await a.save(url(1));
   await connect(a);
   await a.save(url(2));
+  a.timers.fill(null); // the timer from that save is not the one under test
   net.fetch = intercept(fake, "values:batchUpdate", async () => { await a.save(url(3), "Saved during the write"); }).fetch;
   await a.syncNow();
   assert.deepEqual(await a.keys(), [1, 2, 3].map(key));
@@ -338,6 +345,27 @@ test("a save that lands while the sheet is being written goes up with the next s
   assert.ok(a.timers.some(Boolean), "a follow-up sync is waiting");
   await a.fireTimers();
   assert.equal(inSheet(fake, clock).records.length, 3);
+});
+
+test("two computers writing the sheet at the same moment: one write is overwritten, nothing is lost, and they settle", async () => {
+  const { fake, clock } = world();
+  const net = { identity: fake.transport.identity, fetch: fake.transport.fetch };
+  const a = makeDevice(fake, clock, { net });
+  const b = makeDevice(fake, clock);
+  await connect(a);
+  await connect(b);
+  await a.save(url(1), "From A");
+  await b.save(url(2), "From B");
+  // A has read the sheet and is about to write; B reads, merges and writes in between
+  net.fetch = intercept(fake, "values:batchUpdate", async () => { await b.syncNow(); }).fetch;
+  await a.syncNow();
+  assert.deepEqual(inSheet(fake, clock).records.map((r) => r.key), [key(1)], "A's write replaced B's");
+  assert.deepEqual(await b.keys(), [key(2)], "B still has its own page");
+  await b.syncNow();
+  await a.syncNow();
+  assert.deepEqual(await a.keys(), [key(1), key(2)]);
+  assert.deepEqual(await a.state(), await b.state());
+  assert.deepEqual(inSheet(fake, clock), await a.state());
 });
 
 test("saving does not wait for Google: with a request hanging, a save still finishes", async () => {
@@ -597,6 +625,28 @@ test("disconnecting in the middle of a sync stops it before it writes anything m
   assert.equal(meta.syncEmail ?? null, null);
   assert.equal(meta.lastSyncAt ?? null, null);
   assert.equal(meta.spreadsheetId ?? null, null);
+});
+
+test("disconnecting while the merge waits its turn in the save queue: the merge does not happen", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const b = device();
+  await b.save(url(2));
+  await connect(b);
+  // the save queue is busy while the sheet is read, so the merge has to wait in it
+  let release;
+  const busy = a.serial(() => new Promise((r) => { release = r; }));
+  const syncing = a.syncNow();
+  while (!fake.state.calls.at(-1).includes("batchGet")) await new Promise((r) => setTimeout(r, 1));
+  await new Promise((r) => setTimeout(r, 5));
+  const leaving = a.sync.disconnect();
+  release();
+  await Promise.all([busy, syncing, leaving]);
+  assert.deepEqual(await a.keys(), [key(1)]);
+  assert.equal((await a.store.getMeta()).syncEmail ?? null, null);
+  void clock;
 });
 
 // ---- the message API ----

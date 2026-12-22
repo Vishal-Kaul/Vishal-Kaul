@@ -12,6 +12,8 @@ import { getShortcut } from "../shared/shortcut.js";
 import { toastFor } from "../lib/toast.js";
 import { refineWithAi } from "./ai-bridge.js";
 import { runBackup, ensureAlarm, firstBackupDue, BACKUP_ALARM, FIRST_BACKUP_ALARM } from "./backup.js";
+import { createSync } from "../sync/engine.js";
+import { realNet } from "../sync/google.js";
 
 const store = createStore(chrome.storage.local);
 const STATE_KEY = "tabState";
@@ -173,7 +175,14 @@ const seed = () => serial(async () => writeState(seedState(await chrome.tabs.que
 const rekeyStored = () => serial(() => rekey(store, Date.now()));
 // Records saved by an earlier version are brought to today's shape first (see lib/migrate.js).
 const migrateStored = () => serial(() => migrate(store, Date.now()));
-const setup = () => { migrateStored().catch((e) => console.error(e)); rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
+const setup = () => {
+  migrateStored().catch((e) => console.error(e));
+  rekeyStored().catch((e) => console.error(e));
+  seed();
+  ensureAlarm(chrome.alarms, store).catch((e) => console.error(e));
+  // After the two above are queued: the sync's merge goes through the same queue.
+  sync.start().catch((e) => console.error(e));
+};
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
 // Pages already open at install have no key listener yet: give them one.
@@ -205,6 +214,34 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   backupNow().catch((e) => console.error(e));
 });
 
+// Sync with the user's Google Sheet (sync/engine.js). Optional: until "Connect Google" is
+// pressed none of this makes a request. Google is only ever talked to outside the save
+// queue; the local merge is the one step that goes through serial().
+const net = realNet();
+const sync = createSync({
+  store,
+  serial,
+  session: chrome.storage.session,
+  net,
+  alarms: chrome.alarms,
+  backup: () => backupNow(),
+  notify: (status) => { chrome.runtime.sendMessage({ type: "sync-changed", status }).catch(() => {}); },
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  Promise.resolve(sync.onAlarm(alarm.name)).catch((e) => console.error(e));
+});
+
+// Any change to pages or tombstones, from the worker or the library page, syncs a few
+// seconds later.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !Object.keys(changes).some((k) => k.startsWith("page:") || k.startsWith("gone:"))) return;
+  sync.noteLocalChange();
+});
+
+// Only the extension's own pages may drive the sync, not a script running in a web page.
+const fromOwnPage = (sender) => sender?.id === chrome.runtime.id && String(sender.url || "").startsWith(chrome.runtime.getURL(""));
+
 // The library may delete, import or edit records: refresh the active tab's icon.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !Object.keys(changes).some((k) => k.startsWith("page:"))) return;
@@ -215,6 +252,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const pageKeysActive = async () => (await getShortcut(chrome.commands, {})) === null;
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (typeof msg?.type === "string" && msg.type.startsWith("sync-")) {
+    const answer = fromOwnPage(sender) ? sync.handleMessage(msg) : null;
+    if (!answer) return false;
+    answer.then(sendResponse, (e) => { console.error(e); sendResponse({ ok: false, error: "error" }); });
+    return true;
+  }
   if (msg?.type === "page-shortcut-active") {
     pageKeysActive().then((active) => sendResponse({ active }));
     return true;
@@ -248,4 +291,5 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // Test hook only; reachable solely from the extension's own worker context.
-self.__sheaf = { saveActive, store, newRecord, icon, backupNow, rekeyStored, migrateStored };
+// useGoogle swaps the two doors to Google (fetch and identity) for a test's fake.
+self.__sheaf = { saveActive, store, newRecord, icon, backupNow, rekeyStored, migrateStored, sync, useGoogle: (transport) => Object.assign(net, transport) };
