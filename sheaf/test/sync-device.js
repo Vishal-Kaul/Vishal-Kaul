@@ -24,7 +24,7 @@ export function fakeAlarms() {
   };
 }
 
-export function makeDevice(fake, clock, { net = fake.transport, backup } = {}) {
+export function makeDevice(fake, clock, { net = fake.transport, backup, ...more } = {}) {
   const area = memoryArea();
   const session = memoryArea();
   const store = createStore(area);
@@ -40,6 +40,7 @@ export function makeDevice(fake, clock, { net = fake.transport, backup } = {}) {
     setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimer: (id) => { if (id) timers[id - 1] = null; },
     notify: (status) => notes.push(status),
+    ...more,
   });
   const dev = {
     area, session, store, serial, alarms, timers, slept, notes, sync,

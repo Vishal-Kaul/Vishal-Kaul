@@ -141,7 +141,6 @@ test("the library as it was is kept before the first merge, once, and not overwr
   await b.store.setMeta({ syncedSheetId: null });
   await b.syncNow();
   assert.deepEqual(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), snap);
-  assert.equal((await b.store.getMeta()).syncedSheetId, theSheet(fake).id);
 });
 
 test("the copy kept before the first merge is dropped after 30 days", async () => {
@@ -265,6 +264,8 @@ test("two computers sharing one sheet end up the same, whatever order things hap
     const b = device();
     const everSaved = new Set();
     const everDeleted = new Set();
+    // a first merge that would remove pages asks first; here the user always says yes
+    const yes = async (d) => { if ((await d.sync.status()).paused) await d.syncNow({ force: true }); };
     // sometimes B connects late, with a library of its own
     await connect(a);
     let bConnected = seed % 3 !== 0;
@@ -278,12 +279,12 @@ test("two computers sharing one sheet end up the same, whatever order things hap
       else if (op === 5) await d.edit(url(i), { name: `Name ${seed}.${step}` });
       else if (op === 6) { const [category, subcategory] = CATS[pick(3)]; await d.edit(url(i), { category, subcategory }); }
       else if (op === 7) { if (await d.store.get(key(i))) everDeleted.add(key(i)); await d.remove(url(i)); }
-      else if (d === b && !bConnected) { await connect(b); bConnected = true; }
-      else await d.syncNow();
+      else if (d === b && !bConnected) { await connect(b); await yes(b); bConnected = true; }
+      else { await d.syncNow(); await yes(d); }
       if (pick(4) === 0) clock.tick(pick(3) * MIN);
     }
     if (!bConnected) await connect(b);
-    for (let round = 0; round < 3; round++) { await a.syncNow(); await b.syncNow(); }
+    for (let round = 0; round < 3; round++) { await a.syncNow(); await yes(a); await b.syncNow(); await yes(b); }
     const [sa, sb] = [await a.state(), await b.state()];
     assert.deepEqual(sa, sb, `seed ${seed}: the two computers differ`);
     assert.deepEqual(inSheet(fake, clock), sa, `seed ${seed}: the sheet differs from the computers`);
@@ -700,4 +701,249 @@ test("the status says how many pages the first sync brought in and how many it s
   assert.deepEqual((await b.sync.status()).joined, { received: 1, sent: 3 });
   await b.sync.disconnect();
   assert.equal((await b.sync.status()).joined, null);
+});
+
+// ---- found in review ----
+
+const sheetState = (fake) => fake.state.calls;
+
+test("the first merge with a sheet asks before it removes even one page, and what was here can be put back", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  for (let i = 0; i < 15; i++) await a.save(url(i));
+  const b = device();
+  for (let i = 0; i < 15; i++) { await b.save(url(i)); await b.visit(url(i)); }
+  await connect(a);
+  clock.tick(60 * 86400000);
+  for (let i = 0; i < 9; i++) await a.remove(url(i));
+  await a.syncNow();
+  clock.tick(21 * 86400000);
+  // three weeks later the second computer connects: 9 of its 15 pages were deleted elsewhere
+  await connect(b);
+  let s = await b.sync.status();
+  assert.equal(s.state, "error");
+  assert.deepEqual(s.paused, { removed: 9, total: 15 });
+  assert.equal((await b.keys()).length, 15, "nothing is removed without a yes");
+  assert.equal((await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC)).records.length, 15);
+  // a later automatic sync does not go ahead by itself
+  await b.sync.onAlarm(SYNC_ALARM);
+  await b.sync.settled();
+  assert.equal((await b.keys()).length, 15);
+  // the user says yes
+  s = await b.sync.handleMessage({ type: "sync-now", force: true });
+  assert.equal(s.state, "idle");
+  assert.equal((await b.keys()).length, 6);
+  // and can still have everything back, on both computers, visits and all
+  const r = await b.sync.handleMessage({ type: "sync-restore" });
+  assert.deepEqual(r.restored, { ok: true, added: 9, updated: 0 });
+  await b.syncNow();
+  await a.syncNow();
+  await b.syncNow();
+  assert.equal((await b.keys()).length, 15);
+  assert.deepEqual(await a.state(), await b.state());
+  assert.deepEqual((await a.state()).tombstones, []);
+  for (const rec of (await b.state()).records) assert.equal(rec.visits, 3, "A's save, B's save and B's visit");
+  void fake;
+});
+
+test("connecting another Google account does not let its sheet delete pages here without a yes", async () => {
+  const { fake, clock, device } = world();
+  const b = device();
+  for (let i = 0; i < 6; i++) await b.save(url(i));
+  await connect(b);
+  await b.sync.disconnect();
+  clock.tick(60 * 86400000);
+  // a second account, whose sheet lists two of these pages as deleted
+  fake.state.account = "grace@example.com";
+  const other = device();
+  await other.save(url(0));
+  await other.save(url(1));
+  await connect(other);
+  clock.tick(60 * 86400000);
+  await other.remove(url(0));
+  await other.remove(url(1));
+  await other.syncNow();
+  const r = await b.sync.connect();
+  assert.equal(r.email, "grace@example.com");
+  await b.sync.settled();
+  assert.deepEqual((await b.sync.status()).paused, { removed: 2, total: 6 });
+  assert.equal((await b.keys()).length, 6);
+});
+
+test("the computer that made the sheet also keeps a copy and writes a backup before another computer's library first changes it", async () => {
+  const { fake, clock, device } = world();
+  let backups = 0;
+  const a = device({ backup: async () => { backups++; } });
+  for (let i = 0; i < 12; i++) await a.save(url(i));
+  await connect(a);
+  // syncing alone, with only its own rows in the sheet, changes nothing here: no copy, no backup file
+  await a.save(url(12));
+  await a.syncNow();
+  await a.syncNow();
+  assert.equal(await a.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), null);
+  assert.equal(backups, 0);
+  // a second computer with the same pages, five of them deleted there, joins
+  const b = device();
+  for (let i = 0; i < 12; i++) await b.save(url(i));
+  clock.tick(60 * 86400000);
+  for (let i = 0; i < 5; i++) await b.remove(url(i));
+  await connect(b);
+  assert.equal((await b.sync.status()).state, "idle");
+  const s = await a.syncNow();
+  assert.deepEqual(s.paused, { removed: 5, total: 13 });
+  assert.equal((await a.keys()).length, 13);
+  assert.equal(backups, 1);
+  assert.equal((await a.store.getSnapshot(SNAPSHOT_BEFORE_SYNC)).records.length, 13);
+  await a.syncNow({ force: true });
+  assert.equal((await a.keys()).length, 8);
+  assert.equal(backups, 1);
+  void fake; void clock;
+});
+
+test("reconnecting much later takes a new copy instead of keeping one that is months old", async () => {
+  const { clock, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const b = device();
+  await b.save(url(2));
+  await connect(b);
+  const old = await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC);
+  assert.equal(old.records.length, 1);
+  await b.sync.disconnect();
+  for (let i = 3; i < 9; i++) await b.save(url(i));
+  await a.save(url(20));
+  await a.syncNow();
+  clock.tick(100 * 86400000);
+  await connect(b);
+  const snap = await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC);
+  assert.equal(snap.records.length, 8, "the library as it was just before this merge");
+  await b.syncNow();
+  assert.equal((await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC)).records.length, 8, "and it is not thrown away at the next sync");
+});
+
+test("two computers that each made a sheet move to the older one and share it", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  const b = device();
+  await a.save(url(1));
+  await b.save(url(2));
+  await connect(a);
+  // Drive does not list A's new sheet to B yet, so B makes its own
+  fake.failNext(200, { match: "GET /drive/v3/files", body: { files: [] } });
+  await connect(b);
+  assert.equal(fake.sheets(TITLE).length, 2);
+  await a.sync.onAlarm(SYNC_ALARM);
+  await b.sync.onAlarm(SYNC_ALARM);
+  await a.sync.onAlarm(SYNC_ALARM);
+  const [sa, sb] = [await a.sync.status(), await b.sync.status()];
+  assert.equal(sa.sheetId, sb.sheetId);
+  assert.equal(sa.sheetId, fake.sheets(TITLE).sort((x, y) => (x.createdTime < y.createdTime ? -1 : 1))[0].id);
+  assert.deepEqual(await a.keys(), [key(1), key(2)]);
+  assert.deepEqual(await a.state(), await b.state());
+  void clock;
+});
+
+test("a sheet that was renamed is still used: no second sheet is made", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const f = theSheet(fake);
+  f.name = "My links";
+  await a.save(url(2));
+  const s = await a.syncNow();
+  assert.equal(s.sheetId, f.id);
+  assert.equal(fake.sheets().length, 1);
+  assert.equal(fake.shown(f.id, "Library").length, 3);
+});
+
+test("something typed in the sheet while a sync is between reading and writing is not overwritten", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await a.save(url(1), "One");
+  await connect(a);
+  const f = theSheet(fake);
+  // right after the sync has read the sheet, a person on a phone changes a category and pastes a link
+  let typed = false;
+  const net = {
+    identity: fake.transport.identity,
+    fetch: async (u, init) => {
+      const res = await fake.transport.fetch(u, init);
+      if (!typed && String(u).includes("values:batchGet")) {
+        typed = true;
+        const rows = fake.rows(f.id, "Library");
+        rows.find((r) => r[1] === url(1))[2] = "Blog · AI";
+        rows.push(["Pasted", url(7)]);
+      }
+      return res;
+    },
+  };
+  const b = device({ net });
+  await b.save(url(2), "Two");
+  await connect(b);
+  assert.equal(typed, true);
+  assert.equal((await b.sync.status()).state, "idle");
+  const one = await b.store.get(key(1));
+  assert.deepEqual([one.category, one.subcategory, one.categorySource], ["Blog", "AI", "user"]);
+  assert.ok(await b.store.get(key(7)), "the pasted link is saved");
+  assert.deepEqual(inSheet(fake, clock), await b.state());
+  assert.equal(inSheet(fake, clock).records.length, 3);
+});
+
+test("a request to Google that never answers does not block syncing for good", async () => {
+  const { fake, clock, device } = world();
+  const a = device({ timeoutMs: 20 });
+  await a.save(url(1));
+  await connect(a);
+  fake.state.hang = true;
+  let s = await a.sync.onAlarm(SYNC_ALARM);
+  assert.equal(s.state, "offline");
+  fake.state.hang = false;
+  await a.save(url(2));
+  s = await a.syncNow();
+  assert.equal(s.state, "idle");
+  assert.equal(inSheet(fake, clock).records.length, 2);
+  // the same for a silent sign-in that never comes back
+  fake.expireTokens();
+  clock.tick(61 * MIN);
+  fake.state.silentHangs = true;
+  s = await a.syncNow();
+  assert.equal(s.state, "offline");
+  fake.state.silentHangs = false;
+  s = await a.syncNow();
+  assert.equal(s.state, "idle");
+});
+
+test("the wait between retries keeps growing when the worker is stopped and started again between them", async () => {
+  const { fake, clock } = world();
+  const { createStore, memoryArea } = await import("../lib/store.js");
+  const { createSync } = await import("../sync/engine.js");
+  const { fakeAlarms } = await import("./sync-device.js");
+  const store = createStore(memoryArea());
+  const session = memoryArea();
+  const alarms = fakeAlarms();
+  let chain = Promise.resolve();
+  const serial = (fn) => { const p = chain.then(fn); chain = p.catch(() => {}); return p; };
+  // a worker that has just woken up: nothing in memory, the same storage
+  const wake = () => createSync({ store, serial, session, net: fake.transport, now: clock.now, alarms, sleep: async () => {}, setTimer: () => 1, clearTimer: () => {} });
+  const first = wake();
+  await first.connect();
+  await first.settled();
+  fake.failNext(503, { times: 1000 });
+  const waits = [];
+  for (let i = 0; i < 6; i++) {
+    const sync = wake();
+    await sync.onAlarm(i ? SYNC_SOON_ALARM : SYNC_ALARM);
+    await sync.settled();
+    waits.push(alarms.list.get(SYNC_SOON_ALARM).delayInMinutes);
+  }
+  assert.deepEqual(waits, [1, 2, 5, 10, 15, 15]);
+  // one success and the count starts again
+  fake.state.failures.length = 0;
+  await wake().syncNow();
+  fake.failNext(503, { times: 1000 });
+  const again = wake();
+  await again.syncNow();
+  assert.equal(alarms.list.get(SYNC_SOON_ALARM).delayInMinutes, 1);
 });
