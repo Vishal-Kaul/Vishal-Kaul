@@ -120,6 +120,8 @@ function render() {
   const focusAt = focusKey ? [...$("tbody").children].findIndex((n) => n.dataset.key === focusKey) : -1;
   const editor = editingKey === null ? null : rowNode(editingKey);
   const at = editor?.classList.contains("editing") ? result.rows.findIndex((r) => r.key === editingKey) : -1;
+  // A row opened by a tap stays open when the rows are rebuilt.
+  const openKey = $("tbody").querySelector(".row.open")?.dataset.key;
   const query = state.search.trim();
   if (query && result.total === 0) {
     // On a category tab the search may still match elsewhere: say which sites were looked at.
@@ -133,6 +135,7 @@ function render() {
     editor.before(...result.rows.slice(0, at).map(rowFor));
     editor.after(...result.rows.slice(at + 1).map(rowFor));
   }
+  if (openKey) rowNode(openKey)?.classList.add("open");
   // Rebuilding the rows must not drop keyboard focus back to the top of the page.
   if (focusKey && !$("tbody").contains(document.activeElement)) {
     const row = rowNode(focusKey);
@@ -307,6 +310,131 @@ async function toggleBackup() {
     showFlash("Couldn't save that change");
   }
 }
+
+// ---- Google sync: one line of text in the footer ----
+// The worker does the syncing (sync/engine.js). This page asks it for the status, hears
+// when the status changes, and sends the three things a person can ask for.
+const SYNCING_AFTER_MS = 800;
+let syncStatus = null; // the worker's last answer; null until the first one
+let connecting = false; // Google's sign-in window is open
+let awaitingJoin = false; // connected from here with sites already saved: say what the first sync did
+let syncFocus = false; // the keyboard was on the line when its control went away
+let syncShape = "";
+let syncingTimer = null;
+let syncHeard = 0; // how many times the worker has announced a change
+const ask = async (msg) => { try { return (await chrome.runtime.sendMessage(msg)) ?? null; } catch { return null; } };
+const sites = (n) => `${n} ${n === 1 ? "site" : "sites"}`;
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+function ago(t) {
+  const s = Math.max(0, Date.now() - t) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return relative.format(-Math.floor(s / 60), "minute");
+  if (s < DAY_MS / 1000) return relative.format(-Math.floor(s / 3600), "hour");
+  return relative.format(-Math.floor(s / (DAY_MS / 1000)), "day");
+}
+
+// What the line says and offers: { text, when, act: [label, handler], open: url, off }.
+function syncView() {
+  const s = syncStatus;
+  if (connecting) return { text: "Connecting…" };
+  if (!s?.connected) return { act: ["Connect Google", syncConnect] };
+  const rest = { open: s.sheetUrl, off: true };
+  if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect], ...rest };
+  if (s.paused) return { text: `Sync paused · it would remove ${s.paused.removed} of ${sites(s.paused.total)}`, act: ["Go ahead", syncGoAhead], off: true };
+  if (s.state === "offline" || s.state === "error") return { text: "Not synced yet · will retry", ...rest };
+  if (s.state === "syncing" || !s.lastSyncAt) return { text: "Syncing…", ...rest };
+  return { text: "Synced with Google", when: s.lastSyncAt, ...rest };
+}
+
+function renderSync() {
+  if (!syncStatus && !connecting) return;
+  const v = syncView();
+  $("sync").hidden = false;
+  $("sync-line").hidden = !v.text;
+  // The words are a live region; the time beside them is not, so a minute passing is not read out.
+  if ($("sync-status").textContent !== (v.text || "")) {
+    $("sync-status").replaceChildren(...(v.text || "").split(" · ").flatMap((t, i) => (i ? [sep(), t] : [t])));
+  }
+  $("sync-when").hidden = !v.when;
+  if (v.when) {
+    const time = $("sync-when").querySelector("time");
+    const text = ago(v.when);
+    if (time.textContent !== text) time.textContent = text;
+    time.dateTime = new Date(v.when).toISOString();
+  }
+  const links = $("sync-links");
+  const shape = [v.text ? "text" : "", v.act?.[0], v.open, v.off].join("|");
+  if (shape === syncShape) return;
+  // The controls are rebuilt only when they change, and the keyboard stays on the line.
+  const had = links.contains(document.activeElement) ? document.activeElement.id : null;
+  if (document.activeElement !== document.body && !had) syncFocus = false;
+  syncShape = shape;
+  const parts = [
+    v.act && el("button", { type: "button", id: "sync-act", text: v.act[0], onclick: v.act[1] }),
+    v.open && el("a", { id: "sync-open", href: v.open, target: "_blank", rel: "noopener", text: "Open sheet" }),
+    v.off && el("button", { type: "button", id: "sync-off", text: "Disconnect", onclick: syncDisconnect }),
+  ].filter(Boolean);
+  links.replaceChildren(...parts.flatMap((p, i) => [i || v.text ? el("span", { class: i ? "sep" : "sep lead", text: " · " }) : null, p]).filter(Boolean));
+  if (had || syncFocus) {
+    // During the first sync the sheet's link is not there yet: wait for it.
+    const first = syncStatus?.connected && syncStatus.state === "syncing" && !syncStatus.lastSyncAt;
+    const next = (had && links.querySelector(`#${had}`)) || (first ? null : parts[0]);
+    next?.focus();
+    syncFocus = !next;
+  }
+}
+
+// A sync that is over in a moment changes nothing on screen: "Syncing…" is for one that takes a while.
+function setSync(status) {
+  if (!status) return;
+  clearTimeout(syncingTimer);
+  const shown = syncStatus;
+  const settled = shown?.connected && shown.state !== "syncing" && shown.lastSyncAt;
+  if (status.state === "syncing" && settled && !connecting) {
+    syncingTimer = setTimeout(() => { syncStatus = status; renderSync(); }, SYNCING_AFTER_MS);
+    return;
+  }
+  syncStatus = status;
+  renderSync();
+  if (!status.connected) awaitingJoin = false;
+  else if (awaitingJoin && status.state === "idle" && status.lastSyncAt) {
+    awaitingJoin = false;
+    if (status.joined) showFlash(`Merged in ${sites(status.joined.received)} from Google and sent ${status.joined.sent}.`, 10000);
+  }
+}
+
+async function syncConnect() {
+  if (connecting) return;
+  connecting = true;
+  awaitingJoin = records.length > 0;
+  renderSync();
+  const heard = syncHeard;
+  let r = await ask({ type: "sync-connect" });
+  // No answer (the worker was restarted while Google's window was open): ask how things stand.
+  if (!r) { const now = await ask({ type: "sync-status" }); if (now?.connected) r = { ...now, ok: true }; }
+  connecting = false;
+  // The first sync may have started, or even finished, before this answer came back:
+  // what the worker said last is the newer of the two.
+  if (r?.ok) { if (syncHeard !== heard && syncStatus?.connected) renderSync(); else setSync(r); return; }
+  awaitingJoin = false;
+  if (r) syncStatus = r;
+  renderSync();
+  showFlash(r?.error === "cancelled" ? "Sign-in was cancelled" : r?.error === "offline" ? "Couldn't reach Google" : "Couldn't connect to Google");
+}
+
+async function syncDisconnect() {
+  const r = await ask({ type: "sync-disconnect" });
+  if (!r) { showFlash("Couldn't disconnect"); return; }
+  setSync(r);
+  showFlash("Disconnected. The sheet and your library were both kept.", 8000);
+}
+
+async function syncGoAhead() {
+  setSync(await ask({ type: "sync-now", force: true }));
+}
+
+chrome.runtime.onMessage.addListener((msg) => { if (msg?.type === "sync-changed") { syncHeard++; setSync(msg.status); } });
+setInterval(renderSync, 20000);
 
 async function loadMeta() {
   try { meta = await store.getMeta(); } catch { /* keep defaults */ }
@@ -522,10 +650,17 @@ document.addEventListener("keydown", (e) => {
 });
 // A burst of storage events (bulk writes, visit counts) becomes one reload.
 let reloadTimer = null;
-chrome.storage.onChanged.addListener((_changes, area) => {
+// The rows are redrawn only when a page changed: a sync with nothing new writes its time
+// and leaves the list exactly as it is.
+let pagesChanged = false;
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  pagesChanged ||= Object.keys(changes).some((k) => k.startsWith("page:"));
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => { reloadWhenIdle(); loadMeta(); }, 150);
+  reloadTimer = setTimeout(() => {
+    if (pagesChanged) { pagesChanged = false; reloadWhenIdle(); }
+    loadMeta();
+  }, 150);
 });
 
 $("product-name").textContent = PRODUCT_NAME;
@@ -539,4 +674,4 @@ async function showShortcut() {
 
 initAi();
 loadMeta();
-Promise.all([load(), showShortcut()]).then(() => { document.body.dataset.ready = ""; });
+Promise.all([load(), showShortcut(), ask({ type: "sync-status" }).then(setSync)]).then(() => { document.body.dataset.ready = ""; });

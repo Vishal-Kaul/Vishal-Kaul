@@ -109,7 +109,8 @@ main { padding: 20px 40px 40px; }
   border: 0; background: none; padding: 0; font-weight: 500; color: var(--color-ink);
   text-decoration: underline; text-underline-offset: 2px;
 }
-#notice button:focus-visible, #ai-prompt button:focus-visible, .bulk button:focus-visible, #backup-toggle:focus-visible {
+#notice button:focus-visible, #ai-prompt button:focus-visible, .bulk button:focus-visible, #backup-toggle:focus-visible,
+#sync button:focus-visible, #sync a:focus-visible {
   border-radius: 4px; outline-offset: 3px;
 }
 #notice button:focus-visible { outline-offset: -1px; }
@@ -255,8 +256,18 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   margin-top: 16px; min-height: 28px; display: flex; align-items: center; justify-content: space-between;
   flex-wrap: wrap; gap: 8px 24px; font: 400 12px/16px "Instrument Sans", system-ui, sans-serif; color: var(--color-ink-3);
 }
-#settings .left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 24px; min-width: 0; }
-#settings .right { display: flex; align-items: center; gap: 16px; margin-left: auto; }
+/* The left side takes the room and wraps inside itself; the arrows on the right are pinned
+   to the first line. The Google line comes last, so when its text changes length it is
+   the only thing that can move. */
+#settings .left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 24px; flex: 1 1 0; min-width: 0; min-height: 28px; align-self: flex-start; }
+#settings .right { display: flex; align-items: center; gap: 16px; margin-left: auto; align-self: flex-start; }
+#sync { display: inline-flex; align-items: center; white-space: nowrap; }
+#sync-line, #sync-links { display: inline-flex; align-items: center; }
+#sync button, #sync a {
+  border: 0; background: none; padding: 0; color: inherit;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+#sync button:hover, #sync a:hover { color: var(--color-ink); }
 #backup-toggle { border: 0; background: none; padding: 0; text-align: left; color: inherit; }
 #backup-toggle .state { text-decoration: underline; text-underline-offset: 2px; }
 #backup-toggle:hover .state { color: var(--color-ink); }
@@ -310,6 +321,13 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .row.editing > .c-cat { margin-top: 6px; }
   .row.editing > .c-visits { display: none; }
   .row.editing { grid-template-areas: "check name name" "check link link" "check cat cat"; }
+
+  /* The Google line gets the last row of the footer to itself: what it says on one line,
+     what can be pressed on the next. */
+  #settings .left { display: contents; }
+  #sync { order: 1; flex: 1 0 100%; flex-wrap: wrap; align-content: flex-start; margin-top: 4px; min-height: 56px; }
+  #sync-line { flex: 1 0 100%; }
+  #sync-links > .lead { display: none; }
 }
 
 /* ---- touch: small controls get a finger-sized target without changing their look ---- */
@@ -319,4 +337,5 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .toplink { height: 40px; }
   .row.body > .c-link a { padding-block: 6px; margin-block: -6px; }
   #backup-toggle { padding-block: 12px; margin-block: -12px; }
+  #sync button, #sync a { display: inline-flex; align-items: center; min-height: 40px; }
 }
