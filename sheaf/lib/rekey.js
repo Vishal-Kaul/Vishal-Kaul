@@ -1,5 +1,5 @@
 import { normalizeUrl } from "./url-key.js";
-import { mergeOne } from "./merge.js";
+import { joinRecords } from "./sync-merge.js";
 
 // The key is worked out from the URL, and the rules for that have changed (hash routes
 // and ref= are now part of it). A record still filed under an older key would no longer
@@ -20,7 +20,7 @@ export async function rekey(store, now) {
   for (const [r, key] of stale) {
     const moved = { ...r, key };
     const there = put.get(key) || byKey.get(key);
-    put.set(key, there ? mergeOne(there, moved, now).next : moved);
+    put.set(key, there ? { ...joinRecords(there, moved), updatedAt: now } : moved);
   }
   // Write before removing: stopping half-way leaves a spare copy, never a missing record.
   await store.putMany([...put.values()]);

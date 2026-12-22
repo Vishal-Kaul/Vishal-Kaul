@@ -4,7 +4,8 @@ import { createStore } from "../lib/store.js";
 import { applyEdit } from "../lib/records.js";
 import { runQuery } from "../lib/query.js";
 import { toCsv, toJson } from "../lib/csv.js";
-import { mergeImport, readImport } from "../lib/merge.js";
+import { readImport } from "../lib/merge.js";
+import { deletePages, restorePages, importRecords } from "../lib/mutations.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
 import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
@@ -284,13 +285,7 @@ async function doImport(file) {
   if (!incoming.records.length) { showFlash("No links found in that file"); return; }
   let out;
   try {
-    out = await enqueue(async () => {
-      const existing = await store.all();
-      const merged = mergeImport(existing, incoming.records, now, incoming.edits);
-      const byKey = new Map(existing.map((r) => [r.key, r]));
-      await store.putMany(merged.records.filter((r) => JSON.stringify(byKey.get(r.key)) !== JSON.stringify(r)));
-      return merged;
-    });
+    out = await enqueue(() => importRecords(store, incoming, now));
   } catch (e) {
     console.error(e);
     showFlash("Couldn't save the import");
@@ -444,7 +439,8 @@ async function deleteKeys(keys) {
   undo = u;
   selection.remove(keys);
   try {
-    await enqueue(() => store.remove(gone.map((r) => r.key)));
+    // Each page leaves a tombstone, so the delete reaches the other devices too.
+    await enqueue(() => deletePages(store, gone.map((r) => r.key), Date.now()));
   } catch (e) {
     // Nothing was removed, so there is nothing to undo for these rows.
     console.error(e);
@@ -467,10 +463,8 @@ async function doUndo() {
   try {
     // One write for the whole batch, and only for keys that are still missing:
     // a page saved again since the delete is left alone.
-    await enqueue(async () => {
-      const present = new Set((await store.all()).map((r) => r.key));
-      await store.putMany(u.records.filter((r) => !present.has(r.key)));
-    });
+    // The tombstones go with it, and the pages come back stamped later than the delete.
+    await enqueue(() => restorePages(store, u.records, Date.now()));
     if (undo === u) undo = null;
   } catch (e) {
     // Nothing is lost: keep the deleted records and leave Undo on screen until it works.

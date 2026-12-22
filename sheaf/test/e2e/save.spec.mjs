@@ -215,6 +215,45 @@ test("saving the only tab in a window keeps the window open", async () => {
   await worker.evaluate((id) => chrome.windows.remove(id), windowId);
 });
 
+test("a deleted page saved again comes back with its history and its tombstone goes", async () => {
+  const { context, worker, serverUrl, extensionId } = env;
+  const url = `${serverUrl}/blog.html?again=1`;
+  const key = await worker.evaluate((u) => self.__sheaf.newRecord({ url: u }, 0).key, url);
+  const stored = () => worker.evaluate((k) => self.__sheaf.store.get(k), key);
+  const open = async () => {
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.bringToFront();
+    return page;
+  };
+  assert.equal((await saveWithSignals(await open(), worker)).status, "saved");
+  const first = await stored();
+  const dev = await worker.evaluate(() => self.__sheaf.store.deviceId());
+  assert.deepEqual(first.visitsBy, { [dev]: 1 });
+  const visit = await open(); // coming back to a saved page is a visit, counted for this device
+  const second = await waitFor(async () => { const r = await stored(); return r.visits === 2 ? r : null; });
+  assert.deepEqual(second.visitsBy, { [dev]: 2 });
+  assert.equal(second.editedAt, first.editedAt); // a visit is not an edit
+  await visit.close();
+
+  const library = await context.newPage();
+  await library.goto(`chrome-extension://${extensionId}/library/library.html`);
+  await library.waitForSelector("body[data-ready]");
+  await library.locator("#search").fill("again=1");
+  await library.locator("#thead .cb").click();
+  await library.locator(".bulk .del").click();
+  const gone = await waitFor(() => worker.evaluate((k) => self.__sheaf.store.getTombstone(k), key));
+  assert.equal(await stored(), null);
+  assert.equal(gone.record.visits, 2);
+  await library.close();
+
+  assert.equal((await saveWithSignals(await open(), worker)).status, "saved");
+  const back = await stored();
+  assert.deepEqual([back.savedAt, back.visits], [first.savedAt, 3]);
+  assert.ok(back.editedAt > gone.deletedAt);
+  assert.equal(await worker.evaluate((k) => self.__sheaf.store.getTombstone(k), key), null);
+});
+
 test("the 20th saved page writes the first backup without waiting a week", async () => {
   const { context, worker, serverUrl } = env;
   const have = (await allRecords(worker)).length;

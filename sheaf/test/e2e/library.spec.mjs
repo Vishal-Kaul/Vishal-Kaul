@@ -214,7 +214,8 @@ test("undoing a 3,000-row delete is one quick write", async () => {
   console.log(`undo of ${N}: ${ms} ms`);
   assert.ok(ms < 3000, `undo took ${ms} ms`);
   assert.equal((await allRecords(worker)).length, kept + N);
-  assert.equal(await worker.evaluate(() => self.__writes), 1);
+  // one write puts every page back, one removes the tombstones the delete left: never one per row
+  assert.equal(await worker.evaluate(() => self.__writes), 2);
   await page.close();
 });
 
@@ -758,5 +759,54 @@ test("an empty library: plain search prompt, and nothing to tick", async () => {
   await page.waitForFunction(() => document.querySelectorAll(".row.body").length > 0);
   assert.match(await page.locator("#search").getAttribute("placeholder"), /^Search \d+ saved sites$/);
   assert.equal(await page.locator("#thead .cb").isDisabled(), false);
+  await page.close();
+});
+
+test("deleting leaves tombstones, Undo removes them, and a page saved again outranks its delete", async () => {
+  const { worker } = env;
+  const urls = ["https://tomb1.example.com/", "https://tomb2.example.com/"];
+  await worker.evaluate(async (list) => {
+    const dev = await self.__sheaf.store.deviceId();
+    await self.__sheaf.store.putMany(list.map((url, i) => self.__sheaf.newRecord({
+      url, name: `Tomb ${i + 1}`, category: "Product", subcategory: "Productivity", categorySource: "rules",
+    }, Date.now() - 50000 - i, dev)));
+  }, urls);
+  const tombs = () => worker.evaluate(async () => (await self.__sheaf.store.tombstones()).filter((t) => t.key.includes("tomb")));
+  const page = await openLibrary();
+  await page.locator("#search").fill("tomb");
+  await page.locator("#thead .cb").click();
+  await page.locator(".bulk .del").click();
+  await page.waitForFunction(() => document.getElementById("notice").textContent.startsWith("2 deleted"));
+  let gone = await tombs();
+  assert.deepEqual(gone.map((t) => t.key).sort(), urls);
+  assert.ok(gone.every((t) => t.record?.name.startsWith("Tomb") && t.deletedAt > t.record.editedAt));
+
+  await page.locator("#undo").click();
+  await page.waitForFunction(() => document.getElementById("range").textContent === "1–2 of 2");
+  assert.deepEqual(await tombs(), []);
+  const back = (await allRecords(worker)).filter((r) => r.key.includes("tomb"));
+  assert.equal(back.length, 2);
+  assert.ok(back.every((r) => r.editedAt > gone[0].deletedAt));
+
+  await page.close();
+});
+
+test("a library saved by the earlier version is upgraded in place and still shows every count", async () => {
+  const { worker } = env;
+  const key = "https://v1-era.example.com/";
+  await worker.evaluate((k) => chrome.storage.local.set({ ["page:" + k]: {
+    key: k, url: k, name: "From version one", category: "Blog", subcategory: "Design", categorySource: "user",
+    visits: 41, savedAt: 1700000000000, lastVisitedAt: 1700000500000, updatedAt: 1700000500000,
+  } }), key);
+  const out = await worker.evaluate(() => self.__sheaf.migrateStored());
+  assert.ok(out.upgraded >= 1);
+  const rec = await worker.evaluate((k) => self.__sheaf.store.get(k), key);
+  assert.deepEqual([rec.visits, rec.savedAt, rec.lastVisitedAt, rec.editedAt, rec.categorySource], [41, 1700000000000, 1700000500000, 1700000000000, "user"]);
+  assert.deepEqual(rec.visitsBy, { base: 41 });
+  assert.equal((await worker.evaluate(() => self.__sheaf.store.getMeta())).schemaVersion, 2);
+  assert.equal((await worker.evaluate(() => self.__sheaf.migrateStored())).upgraded, 0);
+  const page = await openLibrary();
+  await page.locator("#search").fill("version one");
+  assert.match(await page.locator(".row.body").first().innerText(), /From version one[\s\S]*41/);
   await page.close();
 });
