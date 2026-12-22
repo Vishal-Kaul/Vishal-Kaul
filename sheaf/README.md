@@ -52,13 +52,14 @@ To restore: open the library, click **Import**, and choose a backup file.
 
 ## Permissions, in plain words
 
-Chrome shows a warning when you install: **"Read your browsing history"**. This comes from the `tabs` permission. Sheaf needs it to notice when you open a page you saved, so it can count visits. Nothing leaves your computer. Sheaf makes no network requests at all.
+Chrome shows a warning when you install: **"Read and change all your data on all websites"**. Two things need it. Sheaf listens for the save keys on every page, so the shortcut works straight after install even when Chrome did not assign it. It also notices when you open a page you saved, so it can count visits. The only thing it reads from a page is the title and description of a page you save. Nothing leaves your computer. Sheaf makes no network requests at all.
 
 | Permission | Why |
 | --- | --- |
 | `storage`, `unlimitedStorage` | Keep your library on this computer, however big it grows |
 | `tabs` | Know the address and title of the page you save, close it after saving, and count visits to saved pages |
 | `activeTab`, `scripting` | Read the page you are saving (its title and description) to file it |
+| Access to all websites | Hear the save keys on any page when Chrome has not assigned the shortcut |
 | `alarms` | Run the weekly backup |
 | `downloads` | Write the backup file and exports into your Downloads folder |
 

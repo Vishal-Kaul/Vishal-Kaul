@@ -3,11 +3,37 @@
   "name": "Sheaf",
   "version": "0.1.0",
   "description": "Save and categorize web pages in one keystroke.",
-  "permissions": ["storage", "unlimitedStorage", "tabs", "activeTab", "scripting", "alarms", "downloads"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "alarms",
+    "downloads"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content/key.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
   "options_page": "library/library.html",
   "action": {
     "default_popup": "popup/popup.html",

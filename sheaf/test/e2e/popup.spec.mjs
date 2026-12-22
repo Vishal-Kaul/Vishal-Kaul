@@ -72,7 +72,7 @@ test("unsaveable page shows message and only the library link", async () => {
   assert.equal(await popup.innerText("#library"), "Open library ↗");
 });
 
-test("with no shortcut assigned the popup offers Set a shortcut instead of a key", async () => {
+test("with no shortcut assigned the popup shows the built-in keys", async () => {
   const { context, worker, serverUrl } = env;
   const page = await context.newPage();
   const url = `${serverUrl}/portfolio.html?m9=unset`;
@@ -81,16 +81,7 @@ test("with no shortcut assigned the popup offers Set a shortcut instead of a key
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
   });
   assert.equal(await popup.innerText("#primary-label"), "Save & close tab");
-  assert.equal(await popup.locator("#hint").count(), 0);
-  assert.doesNotMatch(await popup.innerText("body"), /Alt\+Shift\+S/);
-  assert.equal(await popup.innerText("#set-shortcut"), "Set a shortcut");
-  await popup.evaluate(() => {
-    window.__opened = [];
-    chrome.tabs.create = async (o) => { window.__opened.push(o.url); };
-    window.close = () => {};
-  });
-  await popup.locator("#set-shortcut").click();
-  assert.deepEqual(await popup.evaluate(() => window.__opened), ["chrome://extensions/shortcuts"]);
+  assert.equal(await popup.innerText("#hint"), "Alt+Shift+S");
 });
 
 test("on a Mac the popup shows the keys as symbols; a changed key is shown as set", async () => {
@@ -103,7 +94,6 @@ test("on a Mac the popup shows the keys as symbols; a changed key is shown as se
     Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: "macOS" }) });
   });
   assert.equal(await popup.innerText("#hint"), "⌥⇧S");
-  assert.equal(await popup.locator("#set-shortcut").isVisible(), false);
   await popup.close();
   popup = await openPopup(tabId, () => {
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }];

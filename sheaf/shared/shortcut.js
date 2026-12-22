@@ -44,10 +44,11 @@ export function openShortcutSettings() {
   return chrome.tabs.create({ url: SHORTCUTS_URL });
 }
 
-// Chrome gives an extension no way to assign its own shortcut: it only honours the
-// suggested key at first install, and skips it when another extension or the system
-// holds that key. True when a fresh install was left without one.
-export async function needsShortcutSetup(details, commands = globalThis.chrome?.commands) {
-  if (details?.reason !== "install") return false;
-  return (await getShortcut(commands, {})) === null;
+// The keys the pages themselves listen for (content/key.js) while Chrome has left
+// the command unassigned.
+export const FALLBACK_SHORTCUT = "Alt+Shift+S";
+
+// What to show the user: the assigned keys, else the built-in ones. Never null.
+export async function shortcutLabel(commands = globalThis.chrome?.commands, nav = globalThis.navigator) {
+  return (await getShortcut(commands, nav)) ?? formatShortcut(FALLBACK_SHORTCUT, isMac(nav));
 }

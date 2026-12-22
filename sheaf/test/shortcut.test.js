@@ -45,12 +45,11 @@ test("the settings address is Chrome's shortcut page", () => {
   assert.equal(SHORTCUTS_URL, "chrome://extensions/shortcuts");
 });
 
-test("needsShortcutSetup: only a fresh install with no key assigned", async () => {
-  const { needsShortcutSetup } = await import("../shared/shortcut.js");
+test("shortcutLabel falls back to the built-in keys when none is assigned", async () => {
+  const { shortcutLabel } = await import("../shared/shortcut.js");
   const none = { getAll: async () => [{ name: "save-and-close", shortcut: "" }] };
-  const set = { getAll: async () => [{ name: "save-and-close", shortcut: "Alt+Shift+S" }] };
-  assert.equal(await needsShortcutSetup({ reason: "install" }, none), true);
-  assert.equal(await needsShortcutSetup({ reason: "install" }, set), false);
-  assert.equal(await needsShortcutSetup({ reason: "update" }, none), false);
-  assert.equal(await needsShortcutSetup({ reason: "chrome_update" }, none), false);
+  const set = { getAll: async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }] };
+  assert.equal(await shortcutLabel(none, { platform: "Win32" }), "Alt+Shift+S");
+  assert.equal(await shortcutLabel(none, { platform: "MacIntel" }), "⌥⇧S");
+  assert.equal(await shortcutLabel(set, { platform: "Win32" }), "Ctrl+Shift+Y");
 });

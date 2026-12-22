@@ -218,7 +218,7 @@ test("undoing a 3,000-row delete is one quick write", async () => {
   await page.close();
 });
 
-test("the header hint shows the real shortcut, or Set a shortcut when there is none", async () => {
+test("the header hint shows the real shortcut, or the built-in keys when Chrome assigned none", async () => {
   let page = await openLibrary();
   assert.equal(await page.innerText("#shortcut-hint"), "Press Alt+Shift+S on any tab to save it");
   await page.close();
@@ -232,13 +232,7 @@ test("the header hint shows the real shortcut, or Set a shortcut when there is n
   page = await openLibrary(() => {
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
   });
-  assert.equal(await page.innerText("#shortcut-hint"), "Set a shortcut");
-  await page.evaluate(() => {
-    window.__opened = [];
-    chrome.tabs.create = async (o) => { window.__opened.push(o.url); };
-  });
-  await page.locator("#set-shortcut").click();
-  assert.deepEqual(await page.evaluate(() => window.__opened), ["chrome://extensions/shortcuts"]);
+  assert.equal(await page.innerText("#shortcut-hint"), "Press Alt+Shift+S on any tab to save it");
   await page.close();
 });
 

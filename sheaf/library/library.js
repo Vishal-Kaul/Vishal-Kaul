@@ -8,7 +8,7 @@ import { mergeImport, readImport } from "../lib/merge.js";
 import { createSelection } from "./selection.js";
 import { el, renderHead, renderRow } from "./table.js";
 import { BACKUP_ALARM, FIRST_BACKUP_ALARM } from "../background/backup.js";
-import { getShortcut, openShortcutSettings } from "../shared/shortcut.js";
+import { shortcutLabel } from "../shared/shortcut.js";
 
 const $ = (id) => document.getElementById(id);
 const sep = () => el("span", { class: "sep", text: " · " });
@@ -537,12 +537,10 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 $("product-name").textContent = PRODUCT_NAME;
 document.title = PRODUCT_NAME;
 async function showShortcut() {
-  const keys = await getShortcut();
+  const keys = await shortcutLabel();
   // "Alt+Shift+S" becomes three keycaps; a Mac's "⌥⇧S" is one.
-  const caps = (keys || "").split("+").flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
-  $("shortcut-hint").replaceChildren(...(keys
-    ? ["Press ", ...caps.filter(Boolean), " on any tab to save it"]
-    : [el("a", { href: "#", id: "set-shortcut", text: "Set a shortcut", onclick: (e) => { e.preventDefault(); openShortcutSettings(); } })]));
+  const caps = keys.split("+").flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
+  $("shortcut-hint").replaceChildren("Press ", ...caps.filter(Boolean), " on any tab to save it");
 }
 
 initAi();

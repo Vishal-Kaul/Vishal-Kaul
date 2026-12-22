@@ -7,7 +7,7 @@ import { rekey } from "../lib/rekey.js";
 import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
-import { needsShortcutSetup } from "../shared/shortcut.js";
+import { getShortcut } from "../shared/shortcut.js";
 import { refineWithAi } from "./ai-bridge.js";
 import { runBackup, ensureAlarm, firstBackupDue, BACKUP_ALARM, FIRST_BACKUP_ALARM } from "./backup.js";
 
@@ -151,10 +151,11 @@ const rekeyStored = () => serial(() => rekey(store, Date.now()));
 const setup = () => { rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
-// A fresh install that Chrome left without a shortcut opens the library once, where
-// the "Set a shortcut" link is; with the key assigned, nothing opens.
-chrome.runtime.onInstalled.addListener(async (details) => {
-  if (await needsShortcutSetup(details)) chrome.tabs.create({ url: chrome.runtime.getURL("library/library.html") });
+// Pages already open at install have no key listener yet: give them one.
+chrome.runtime.onInstalled.addListener(async () => {
+  for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content/key.js"] }).catch(() => {});
+  }
 });
 
 // Not in the serial queue: a backup waits for its download to finish, and a save
@@ -185,7 +186,24 @@ chrome.storage.onChanged.addListener((changes, area) => {
   activeTab().then((tab) => tab && refreshIcon(tab.id)).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// The page-level keys count only while Chrome's own shortcut is unassigned.
+const pageKeysActive = async () => (await getShortcut(chrome.commands, {})) === null;
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "page-shortcut-active") {
+    pageKeysActive().then((active) => sendResponse({ active }));
+    return true;
+  }
+  if (msg?.type === "page-shortcut") {
+    // Always the tab the keys were pressed in, never "the active tab": if that tab
+    // is already gone, nothing else may be saved or closed in its place.
+    const tabId = sender?.tab?.id;
+    if (tabId == null) return false;
+    pageKeysActive()
+      .then((active) => active && saveActive({ tabId }))
+      .catch((e) => { console.error(e); icon.flashError(); });
+    return false;
+  }
   if (msg?.type === "save-active") {
     saveActive().then(sendResponse, (e) => {
       console.error(e);
