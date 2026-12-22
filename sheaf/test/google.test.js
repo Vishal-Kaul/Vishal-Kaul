@@ -9,6 +9,7 @@ test("authUrl asks only for files the extension created", () => {
   assert.equal(u.searchParams.get("response_type"), "token");
   assert.equal(u.searchParams.get("prompt"), null);
   assert.equal(new URL(authUrl("a", "https://id.chromiumapp.org/", { silent: true })).searchParams.get("prompt"), "none");
+  assert.equal(new URL(authUrl("a", "https://id.chromiumapp.org/", { silent: true, hint: "me@example.com" })).searchParams.get("login_hint"), "me@example.com");
 });
 
 test("tokenFrom reads the token, or says why there is none", () => {
