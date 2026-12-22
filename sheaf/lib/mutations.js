@@ -7,7 +7,10 @@ import { merge, expireTombstones, newestDelete } from "./sync-merge.js";
 //   - a page leaves the library only with a tombstone, and the tombstone is written first;
 //   - a page that comes back is stamped later than its delete, so it wins on every device.
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Equal in content. The order of an object's fields does not count: chrome.storage
+// returns them alphabetically, whatever order they were written in.
+const ordered = (v) => (Array.isArray(v) ? v.map(ordered) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, ordered(v[k])])) : v);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b) || JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 
 // Deletes the pages under `keys`. Returns the tombstones it made.
 export async function deletePages(store, keys, now) {

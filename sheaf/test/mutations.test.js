@@ -341,3 +341,23 @@ test("applyRemote: a write from the library page that lands while the merge is w
   assert.deepEqual([(await store.get(U)).name, (await store.get(U)).visits], ["Renamed in the library", 2]);
   assert.equal((await store.get(V)).name, "Edited after that delete"); // the edit is later than the delete
 });
+
+// chrome.storage hands objects back with their keys in alphabetical order, whatever
+// order they were stored in.
+function chromeLike(area) {
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const writes = [];
+  return { writes, get: async (k) => sorted(await area.get(k)), set: async (items) => { writes.push(Object.keys(items)); return area.set(items); }, remove: (k) => area.remove(k) };
+}
+
+test("applyRemote: a copy that says the same as the library changes nothing and writes nothing, in whatever order storage returns a record's fields", async () => {
+  const area = chromeLike(memoryArea());
+  const store = createStore(area);
+  await store.putMany([page(U, 1000, "me"), page("https://example.com/b", 2000, "me")]);
+  await deletePages(store, ["https://example.com/b"], 3000);
+  const remote = { records: [page(U, 1000, "me")], tombstones: [{ key: "https://example.com/b", deletedAt: 3000, record: page("https://example.com/b", 2000, "me") }] };
+  area.writes.length = 0;
+  const out = await applyRemote(store, remote, 4000);
+  assert.equal(out.changed, 0);
+  assert.deepEqual(area.writes, []);
+});
