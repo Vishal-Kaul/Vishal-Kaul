@@ -385,6 +385,8 @@ export function createSync({
     handleMessage(msg) {
       switch (msg?.type) {
         case "sync-status": return status();
+        // A page showed the person the sign-in that failed: no other page says it again.
+        case "sync-connect-seen": return setConnectFailed(null).then(status);
         case "sync-connect": return api.connect(msg.token ? { token: msg.token, expiresIn: msg.expiresIn } : undefined);
         case "sync-disconnect": return api.disconnect();
         case "sync-now": return syncNow({ force: msg.force === true });

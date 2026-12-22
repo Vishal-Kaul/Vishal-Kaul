@@ -1001,6 +1001,19 @@ test("a sign-in that fails is remembered for a short while, so a page opened aft
   await a.sync.settled();
 });
 
+test("a failed sign-in that a page has shown is not told to the next page", async () => {
+  const { fake, device } = world();
+  const a = device();
+  fake.state.userCancels = true;
+  await a.sync.connect();
+  assert.equal((await a.sync.status()).connectFailed.error, "cancelled");
+  const seen = await a.sync.handleMessage({ type: "sync-connect-seen" });
+  assert.deepEqual([seen.connected, seen.connectFailed], [false, null]);
+  assert.equal((await a.sync.status()).connectFailed, null);
+  // the next failure is news again
+  assert.equal((await a.sync.connect()).connectFailed.error, "cancelled");
+});
+
 test("disconnecting forgets a failed sign-in", async () => {
   const { fake, device } = world();
   const a = device();
