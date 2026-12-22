@@ -10,7 +10,7 @@ Product designer in Bengaluru with 5+ years of experience designing consumer fin
 
 **What I'm building**
 
-- **[Sheaf](https://github.com/Vishal-Kaul/sSheaf)**: a free, open-source Chrome extension for people who keep hundreds of tabs open. One shortcut saves the page, files it into a category and closes the tab. The library syncs to a Google Sheet in your own Drive.
+- **[Sheaf](https://github.com/Vishal-Kaul/Sheaf)**: a free, open-source Chrome extension for people who keep hundreds of tabs open. One shortcut saves the page, files it into a category and closes the tab. The library syncs to a Google Sheet in your own Drive.
 
 **How I work**
 
