@@ -1,11 +1,12 @@
 ### Hi, I'm Vishal 👋
 
-Product designer in Bengaluru with 5+ years designing consumer fintech apps (trading, mutual funds, tax) end to end, from an ambiguous problem to a measured result.
+Product designer in Bengaluru with 5+ years of experience designing consumer fintech apps (trading, mutual funds, tax) end-to-end, from an ambiguous problem to a measured result.
 
 **Recently**
 
-- **Senior Product Designer, CapMint** (acquired by AlphaGrep). Led design across stock and mutual fund products and built the design system. The 2-tap Turbo Trading order flow was tried by 8.5K+ traders in its first 3 months, and 73% went on to place a trade.
-- **UI/UX Designer, Fisdom** (acquired by Groww). Overhauled the app's navigation, built Design System v1 and v2 with dark mode, and redesigned the mutual fund investment flow, lifting conversion by 31%.
+- **Senior Product Designer, Mountain Design Studio**
+- **Senior Product Designer, CapMint**
+- **UI/UX Designer, Fisdom** (acquired by Groww)
 
 **What I'm building**
 
@@ -15,7 +16,7 @@ Product designer in Bengaluru with 5+ years designing consumer fintech apps (tra
 
 Design systems · Information architecture · User research · Interaction design · Usability testing · Rapid prototyping
 
-Figma, Framer and Webflow for design, and AI tools in the daily workflow to build and test ideas quickly.
+Figma, Framer, and Webflow for design, and AI tools in the daily workflow to build and test ideas quickly.
 
 **Find me**
 
