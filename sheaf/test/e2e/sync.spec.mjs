@@ -106,6 +106,10 @@ test("connect from the library page, then saves, sheet edits and disconnect all 
   assert.equal(records.find((r) => /pasted-on-phone/.test(r.url)).name, "From the phone");
   // the library page shows it without a reload
   await waitFor(() => lib.locator("text=From the phone").count());
+  // that was the first time the sheet changed this library: the library as it was is
+  // kept first, in storage and as a backup file
+  assert.equal((await worker.evaluate(() => self.__sheaf.store.getSnapshot("before-sync"))).records.length, 2);
+  assert.ok((await worker.evaluate(() => self.__sheaf.store.getMeta())).lastBackupAt > 0);
 
   // offline: saving still works, the status is calm
   await worker.evaluate(() => { self.__fake.state.offline = true; });
@@ -119,7 +123,7 @@ test("connect from the library page, then saves, sheet edits and disconnect all 
   assert.deepEqual([gone.connected, gone.email, gone.sheetUrl], [false, null, null]);
   assert.equal((await allRecords(worker)).length, 3);
   assert.equal((await libraryRows(worker)).length, 4);
-  assert.deepEqual(await alarmNames(worker), ["first-backup", "weekly-backup"]);
+  assert.deepEqual(await alarmNames(worker), ["weekly-backup"]); // the first backup has been written (above)
   assert.deepEqual(await worker.evaluate(() => chrome.storage.session.get("googleToken")), {});
 });
 

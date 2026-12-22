@@ -80,7 +80,19 @@ const waitLine = (page, re, ms = 5000) => page.waitForFunction((src) => new RegE
   .catch(async (e) => { throw new Error(`the line reads "${await line(page)}", waited for ${re} (${String(e.message).split("\n")[0]})`); });
 const notice = (page) => page.locator("#notice").innerText();
 // Nothing new is said in the notice area (the sentence from connecting may still be up).
-const quiet = async (page, why) => assert.match(await page.locator("#notice").innerText(), /^(Merged in \d+ sites? from Google and sent \d+\.)?$/, why);
+const quiet = async (page, why) => assert.equal(await page.locator("#notice").innerText(), "", why);
+// The sentence the line says after connecting stays up for some seconds. News about the
+// sync itself replaces it at once; this sends such news (a status, then the true one again).
+const hush = () => w(async () => {
+  const s = await self.__sheaf.sync.status();
+  await chrome.runtime.sendMessage({ type: "sync-changed", status: { ...s, state: "offline" } }).catch(() => {});
+  await chrome.runtime.sendMessage({ type: "sync-changed", status: s }).catch(() => {});
+});
+const connected = async (page) => {
+  await waitLine(page, / · Open sheet · Disconnect$/);
+  if (!/^Synced with Google/.test(await line(page))) await hush();
+  await waitLine(page, /^Synced with Google · just now · Open sheet · Disconnect$/);
+};
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 const boxes = (page, selectors) => page.evaluate((sels) => sels.flatMap((s) => [...document.querySelectorAll(s)].filter((n) => n.getClientRects().length).map((n) => {
   const r = n.getBoundingClientRect();
@@ -90,7 +102,7 @@ const sheetFile = () => w(() => self.__fake.sheets().filter((f) => !f.trashed).m
 const syncNow = () => w(async () => { await self.__sheaf.sync.syncNow(); return self.__sheaf.sync.status(); });
 async function connect(page) {
   await page.locator("#sync button", { hasText: "Connect Google" }).click();
-  await waitLine(page, /^Synced with Google · just now · Open sheet · Disconnect$/);
+  await connected(page);
 }
 // A sheet another computer made earlier, holding `n` pages this one does not have.
 async function sheetFromElsewhere(n) {
@@ -113,7 +125,7 @@ const STATES = {
   connecting: {
     want: /^Connecting…$/,
     go: async (page) => { await hold("signIn"); await page.locator("#sync button").click(); },
-    leave: async (page) => { await release("signIn"); await waitLine(page, /^Synced with Google/); },
+    leave: async (page) => { await release("signIn"); await connected(page); },
   },
   synced: { want: /^Synced with Google · just now · Open sheet · Disconnect$/, go: async () => {} },
   syncing: {
@@ -129,7 +141,7 @@ const STATES = {
   reconnect: {
     want: /^Reconnect Google · Open sheet · Disconnect$/,
     go: async () => { await w(() => { self.__fake.state.silentWorks = false; self.__fake.expireTokens(); }); await w(() => self.__sheaf.sync.auth.renewNow()); await syncNow(); },
-    leave: async (page) => { await w(() => { self.__fake.state.silentWorks = true; }); await page.locator("#sync button", { hasText: "Reconnect Google" }).click(); await waitLine(page, /^Synced with Google/); },
+    leave: async (page) => { await w(() => { self.__fake.state.silentWorks = true; }); await page.locator("#sync button", { hasText: "Reconnect Google" }).click(); await connected(page); },
   },
 };
 
@@ -158,7 +170,7 @@ test("not connected: the footer has one control, Connect Google, and the popup h
   await popup.close();
 });
 
-test("the first connect on a computer with saved sites: Connecting…, then synced, and one sentence about what was merged", async () => {
+test("the first connect on a computer with saved sites: Connecting…, then one sentence in the line about what came and went, then synced", async () => {
   await reset();
   await seed(3);
   await sheetFromElsewhere(2);
@@ -169,9 +181,9 @@ test("the first connect on a computer with saved sites: Connecting…, then sync
   assert.equal(await page.locator("#sync-status").innerText(), "Connecting…");
   assert.equal(await page.locator("#sync button, #sync a").count(), 0, "nothing to press twice");
   await release("signIn");
-  await waitLine(page, /^Synced with Google · just now · Open sheet · Disconnect$/);
-  await page.waitForFunction(() => /Merged/.test(document.getElementById("notice").innerText));
-  assert.equal(await notice(page), "Merged in 2 sites from Google and sent 3.");
+  await waitLine(page, /^Added 2 sites from Google and sent 3 of yours\. · Open sheet · Disconnect$/);
+  assert.equal(await page.locator("#sync-status").innerText(), "Added 2 sites from Google and sent 3 of yours.");
+  await quiet(page, "it is said in the line, not beside the tabs");
   await page.waitForFunction(() => document.querySelectorAll(".row.body").length === 5);
   assert.equal(await page.locator(".row.body .c-name", { hasText: "Elsewhere 1" }).count(), 1);
 
@@ -182,6 +194,8 @@ test("the first connect on a computer with saved sites: Connecting…, then sync
   assert.equal(await page.locator("#sync button").innerText(), "Disconnect");
   // the library as it was is kept, so the merge can be undone
   assert.equal((await w(() => self.__sheaf.store.getSnapshot("before-sync"))).records.length, 3);
+  // after its ten seconds the sentence gives way to the usual words
+  await waitLine(page, /^Synced with Google · just now · Open sheet · Disconnect$/, 13000);
   await page.close();
 });
 
@@ -192,6 +206,7 @@ test("a second computer with nothing saved gets the library and no sentence abou
   await connect(page);
   await page.waitForFunction(() => document.querySelectorAll(".row.body").length === 4);
   assert.equal(await page.locator("#notice").isVisible(), false);
+  assert.equal(await line(page), "Synced with Google · just now · Open sheet · Disconnect");
   await page.close();
 });
 
@@ -253,23 +268,31 @@ test("an expired sign-in asks once, quietly: Reconnect Google", async () => {
   await page.close();
 });
 
-test("a cancelled or failed sign-in goes back to Connect Google with one short notice", async () => {
+test("a cancelled or failed sign-in goes back to Connect Google with a few words beside it, gone when it is pressed again", async () => {
   await reset();
   await seed(2);
   const page = await open();
   await w(() => { self.__fake.state.userCancels = true; });
   await page.locator("#sync button").click();
-  await page.waitForFunction(() => !document.getElementById("notice").hidden);
-  assert.equal(await notice(page), "Sign-in was cancelled");
-  assert.equal(await line(page), "Connect Google");
+  const where = await page.locator("#sync button").boundingBox();
+  await waitLine(page, /^Connect Google · Sign-in was cancelled$/);
+  await quiet(page);
+  assert.deepEqual(await page.locator("#sync button").boundingBox(), where, "the control stays under the pointer");
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Connect Google");
   assert.equal((await w(() => self.__sheaf.sync.status())).connected, false);
 
+  // pressed again straight away: the old words do not sit beside "Connecting…"
+  await hold("signIn");
+  await page.locator("#sync button").click();
+  await waitLine(page, /^Connecting…$/);
+  await release("signIn");
+  await waitLine(page, /^Connect Google · Sign-in was cancelled$/);
+
   await w(() => { self.__fake.state.userCancels = false; self.__fake.state.offline = true; });
   await page.locator("#sync button").click();
-  await page.waitForFunction(() => /reach/.test(document.getElementById("notice").innerText));
-  assert.equal(await notice(page), "Couldn't reach Google");
-  assert.equal(await line(page), "Connect Google");
+  await waitLine(page, /^Connect Google · Couldn't reach Google$/);
+  // and the words leave by themselves
+  await waitLine(page, /^Connect Google$/, 9000);
   await page.close();
 });
 
@@ -281,8 +304,8 @@ test("Disconnect asks nothing, deletes nothing, and says both copies were kept",
   const id = await sheetFile();
   page.on("dialog", () => assert.fail("no dialog"));
   await page.locator("#sync button", { hasText: "Disconnect" }).click();
-  await waitLine(page, /^Connect Google$/);
-  assert.equal(await notice(page), "Disconnected. The sheet and your library were both kept.");
+  await waitLine(page, /^Connect Google · Disconnected\. The sheet and your library were both kept\.$/);
+  await quiet(page);
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Connect Google");
   assert.equal((await allRecords(env.worker)).length, 4);
   assert.equal(await page.locator(".row.body").count(), 4);
@@ -326,12 +349,20 @@ test("keyboard: Tab reaches the control, Enter works, focus stays on the line an
   const wanted = await ring("#backup-toggle");
   assert.deepEqual(wanted.slice(0, 3), ["solid", "2px", "rgb(201, 58, 34)"]);
   await page.keyboard.press("Tab");
-  assert.deepEqual(await ring("#sync button"), wanted);
+  // the same ring, drawn a little closer so it stays clear of the dots beside the control
+  const close = [...wanted.slice(0, 3), "1px", wanted[4]];
+  assert.deepEqual(await ring("#sync button"), close);
 
   await page.keyboard.press("Enter");
-  await waitLine(page, /^Synced with Google/);
+  await connected(page);
   assert.equal(await focusText(), "Open sheet");
-  assert.deepEqual(await ring("#sync a"), wanted);
+  assert.deepEqual(await ring("#sync a"), close);
+  const gaps = await page.evaluate(() => {
+    const a = document.getElementById("sync-open").getBoundingClientRect();
+    const dots = [...document.querySelectorAll("#sync-links .sep")].map((n) => { const r = document.createRange(); r.setStart(n.firstChild, 1); r.setEnd(n.firstChild, 2); return r.getBoundingClientRect(); });
+    return dots.map((d) => (d.right <= a.left ? a.left - d.right : d.left - a.right));
+  });
+  for (const g of gaps) assert.ok(g >= 3, `the ring (3 px out) would touch a dot ${g}px away`);
   await page.keyboard.press("Tab");
   assert.equal(await focusText(), "Disconnect");
   // a sync that lands does not take the focus away
@@ -341,7 +372,7 @@ test("keyboard: Tab reaches the control, Enter works, focus stays on the line an
   await STATES.offline.leave(page);
   assert.equal(await focusText(), "Disconnect");
   await page.keyboard.press("Enter");
-  await waitLine(page, /^Connect Google$/);
+  await waitLine(page, /^Connect Google/);
   assert.equal(await focusText(), "Connect Google");
   await page.close();
 });
@@ -473,6 +504,9 @@ test("a sync that lands keeps the focus, the row being edited, the selection and
   const recs = await seed(8);
   const page = await open(1440, 800);
   await connect(page);
+  // this computer and the sheet have exchanged changes before (the first time a sheet
+  // removes pages here it asks first; that is another test)
+  await w(async () => { const s = self.__sheaf.store; await s.setMeta({ syncedSheetId: (await s.getMeta()).spreadsheetId }); });
   const row = (i) => page.locator(`.row.body[data-key="${recs[i].key}"]`);
 
   // selection on two rows, an edit under way on a third, keyboard focus in the edit box
@@ -565,6 +599,60 @@ test("with a row of actions under the mouse, a sync does not make the page flick
 });
 
 // Last in this file: the page clock it moves belongs to the whole browser.
+test("what the line says after Connect, a cancelled sign-in and Disconnect is on screen beside the control, whole, at every width", async () => {
+  for (const width of [1440, 1024, 768, 390]) {
+    await reset();
+    await seed(60);
+    await sheetFromElsewhere(2);
+    const page = await open(width, 800);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    // the words are inside the window, not cut short, and nothing scrolls sideways
+    const seen = async (re) => {
+      await waitLine(page, re);
+      const m = await page.evaluate(() => {
+        const n = document.getElementById("sync-status");
+        const r = n.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, cut: n.scrollWidth > n.clientWidth + 1, vh: innerHeight, vw: innerWidth, side: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      });
+      assert.ok(m.top >= 0 && m.bottom <= m.vh && m.left >= 0 && m.right <= m.vw && !m.cut && m.side === 0, `${re} at ${width}: ${JSON.stringify(m)}`);
+      assert.equal(await page.locator("#notice").isVisible(), false, "nothing is said out of sight at the top");
+      if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `said-${width}-${re.source.replace(/[^a-z]+/gi, "-").slice(0, 24)}.png`) }); }
+    };
+    await w(() => { self.__fake.state.userCancels = true; });
+    await page.locator("#sync button").click();
+    await seen(/Sign-in was cancelled$/);
+    await w(() => { self.__fake.state.userCancels = false; });
+    await page.locator("#sync button").click();
+    await seen(/^Added 2 sites from Google and sent 60 of yours\./);
+    await page.locator("#sync button", { hasText: "Disconnect" }).click();
+    await seen(/Disconnected\. The sheet and your library were both kept\.$/);
+    await page.close();
+  }
+});
+
+test("a new sheet: the sentence says only what was sent", async () => {
+  await reset();
+  await seed(4);
+  const page = await open();
+  await page.locator("#sync button").click();
+  await waitLine(page, /^Sent your 4 sites to Google\. · Open sheet · Disconnect$/);
+  await page.close();
+});
+
+test("on a phone the words stay at the same height from Connect Google to Connecting…", async () => {
+  await reset();
+  await seed(2);
+  const page = await open(390, 844);
+  const textTop = (sel) => page.locator(sel).evaluate((n) => { const r = document.createRange(); r.selectNodeContents(n); return Math.round(r.getBoundingClientRect().top); });
+  const before = await textTop("#sync button");
+  await hold("signIn");
+  await page.locator("#sync button").click();
+  await waitLine(page, /^Connecting…$/);
+  assert.equal(await textTop("#sync-status"), before);
+  await release("signIn");
+  await page.close();
+});
+
 test("the time since the last sync is not part of the announcement and moves on by itself", async () => {
   await reset();
   await seed(2);

@@ -322,6 +322,15 @@ let syncFocus = false; // the keyboard was on the line when its control went awa
 let syncShape = "";
 let syncingTimer = null;
 let syncHeard = 0; // how many times the worker has announced a change
+// One sentence the line itself says for a few seconds, right where the control was
+// pressed (the notice beside the tabs can be a long scroll away from the footer).
+let syncSaid = null; // { text, timer }
+function unsay() { clearTimeout(syncSaid?.timer); syncSaid = null; }
+function say(text, ms = 6000) {
+  unsay();
+  syncSaid = { text, timer: setTimeout(() => { syncSaid = null; renderSync(); }, ms) };
+  renderSync();
+}
 const ask = async (msg) => { try { return (await chrome.runtime.sendMessage(msg)) ?? null; } catch { return null; } };
 const sites = (n) => `${n} ${n === 1 ? "site" : "sites"}`;
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
@@ -334,13 +343,15 @@ function ago(t) {
 }
 
 // What the line says and offers: { text, when, act: [label, handler], open: url, off }.
+//   tail: the words come after the control, so the control stays where it was pressed
 function syncView() {
   const s = syncStatus;
   if (connecting) return { text: "Connecting…" };
-  if (!s?.connected) return { act: ["Connect Google", syncConnect] };
+  if (!s?.connected) return { act: ["Connect Google", syncConnect], ...(syncSaid ? { text: syncSaid.text, tail: true } : {}) };
   const rest = { open: s.sheetUrl, off: true };
   if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect], ...rest };
   if (s.paused) return { text: `Sync paused · it would remove ${s.paused.removed} of ${sites(s.paused.total)}`, act: ["Go ahead", syncGoAhead], off: true };
+  if (syncSaid) return { text: syncSaid.text, ...rest };
   if (s.state === "offline" || s.state === "error") return { text: "Not synced yet · will retry", ...rest };
   if (s.state === "syncing" || !s.lastSyncAt) return { text: "Syncing…", ...rest };
   return { text: "Synced with Google", when: s.lastSyncAt, ...rest };
@@ -349,7 +360,12 @@ function syncView() {
 function renderSync() {
   if (!syncStatus && !connecting) return;
   const v = syncView();
-  $("sync").hidden = false;
+  const root = $("sync");
+  root.hidden = false;
+  root.classList.toggle("tail", !!v.tail);
+  const lineLast = root.lastElementChild === $("sync-line");
+  if (!!v.tail !== lineLast) root[v.tail ? "append" : "prepend"]($("sync-line"));
+  $("sync-tailsep").hidden = !v.tail;
   $("sync-line").hidden = !v.text;
   // The words are a live region; the time beside them is not, so a minute passing is not read out.
   if ($("sync-status").textContent !== (v.text || "")) {
@@ -363,7 +379,7 @@ function renderSync() {
     time.dateTime = new Date(v.when).toISOString();
   }
   const links = $("sync-links");
-  const shape = [v.text ? "text" : "", v.act?.[0], v.open, v.off].join("|");
+  const shape = [v.text ? "text" : "", v.tail ? "tail" : "", v.act?.[0], v.open, v.off].join("|");
   if (shape === syncShape) return;
   // The controls are rebuilt only when they change, and the keyboard stays on the line.
   const had = links.contains(document.activeElement) ? document.activeElement.id : null;
@@ -374,7 +390,7 @@ function renderSync() {
     v.open && el("a", { id: "sync-open", href: v.open, target: "_blank", rel: "noopener", text: "Open sheet" }),
     v.off && el("button", { type: "button", id: "sync-off", text: "Disconnect", onclick: syncDisconnect }),
   ].filter(Boolean);
-  links.replaceChildren(...parts.flatMap((p, i) => [i || v.text ? el("span", { class: i ? "sep" : "sep lead", text: " · " }) : null, p]).filter(Boolean));
+  links.replaceChildren(...parts.flatMap((p, i) => [i || (v.text && !v.tail) ? el("span", { class: i ? "sep" : "sep lead", text: " · " }) : null, p]).filter(Boolean));
   if (had || syncFocus) {
     // During the first sync the sheet's link is not there yet: wait for it.
     const first = syncStatus?.connected && syncStatus.state === "syncing" && !syncStatus.lastSyncAt;
@@ -395,11 +411,17 @@ function setSync(status) {
     return;
   }
   syncStatus = status;
+  // news about the sync itself comes before a sentence about something already done
+  if (status.connected && status.state !== "idle") unsay();
   renderSync();
   if (!status.connected) awaitingJoin = false;
   else if (awaitingJoin && status.state === "idle" && status.lastSyncAt) {
     awaitingJoin = false;
-    if (status.joined) showFlash(`Merged in ${sites(status.joined.received)} from Google and sent ${status.joined.sent}.`, 10000);
+    const { received = 0, sent = 0 } = status.joined || {};
+    const text = received && sent ? `Added ${sites(received)} from Google and sent ${sent} of yours.`
+      : received ? `Added ${sites(received)} from Google.`
+      : sent ? `Sent your ${sites(sent)} to Google.` : "";
+    if (text) say(text, 10000);
   }
 }
 
@@ -407,6 +429,7 @@ async function syncConnect() {
   if (connecting) return;
   connecting = true;
   awaitingJoin = records.length > 0;
+  unsay();
   renderSync();
   const heard = syncHeard;
   let r = await ask({ type: "sync-connect" });
@@ -418,15 +441,14 @@ async function syncConnect() {
   if (r?.ok) { if (syncHeard !== heard && syncStatus?.connected) renderSync(); else setSync(r); return; }
   awaitingJoin = false;
   if (r) syncStatus = r;
-  renderSync();
-  showFlash(r?.error === "cancelled" ? "Sign-in was cancelled" : r?.error === "offline" ? "Couldn't reach Google" : "Couldn't connect to Google");
+  say(r?.error === "cancelled" ? "Sign-in was cancelled" : r?.error === "offline" ? "Couldn't reach Google" : "Couldn't connect to Google");
 }
 
 async function syncDisconnect() {
   const r = await ask({ type: "sync-disconnect" });
-  if (!r) { showFlash("Couldn't disconnect"); return; }
+  if (!r) { say("Couldn't disconnect"); return; }
   setSync(r);
-  showFlash("Disconnected. The sheet and your library were both kept.", 8000);
+  say("Disconnected. The sheet and your library were both kept.", 8000);
 }
 
 async function syncGoAhead() {

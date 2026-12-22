@@ -271,6 +271,8 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   text-decoration: underline; text-underline-offset: 2px;
 }
 #sync button:hover, #sync a:hover { color: var(--color-ink); }
+/* A ring this close to the words stays clear of the dots on either side. */
+#sync button:focus-visible, #sync a:focus-visible { outline-offset: 1px; }
 #backup-toggle { border: 0; background: none; padding: 0; text-align: left; color: inherit; }
 #backup-toggle .state { text-decoration: underline; text-underline-offset: 2px; }
 #backup-toggle:hover .state { color: var(--color-ink); }
@@ -329,8 +331,10 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
      what can be pressed on the next. */
   #settings .left { display: contents; }
   #sync { order: 1; flex: 1 0 100%; flex-wrap: wrap; align-content: flex-start; margin-top: 4px; min-height: 56px; }
-  #sync-line { flex: 1 0 100%; }
-  #sync-links > .lead { display: none; }
+  #sync-line { flex: 1 0 100%; white-space: normal; }
+  #sync-links > .lead, #sync-tailsep { display: none; }
+  /* Words with nothing to press beneath them sit where the control's words were. */
+  #sync-line:has(+ #sync-links:empty) { min-height: 40px; }
 }
 
 /* ---- touch: small controls get a finger-sized target without changing their look ---- */

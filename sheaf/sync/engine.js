@@ -203,7 +203,9 @@ export function createSync({
     await setFailed(0);
     if (greet) {
       greet = false;
-      joined = { received, sent: merged.state.records.filter((r) => !there.has(r.key)).length };
+      const sent = merged.state.records.filter((r) => !there.has(r.key)).length;
+      // a reconnect that moved nothing either way has nothing to say
+      joined = received || sent ? { received, sent } : null;
     }
     await serial(async () => { if (!stale()) await store.setMeta({ lastSyncAt: now(), lastSyncError: "", syncState: "idle" }); });
   }
