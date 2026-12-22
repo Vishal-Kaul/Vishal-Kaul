@@ -51,11 +51,11 @@ async function seeded(n) {
 }
 const T = new Date(2026, 10, 24, 12).getTime();
 
-test("writes Sheaf/sheaf-backup-DATE.json and records meta", async () => {
+test("writes Sheaf/sheaf-spare-copy-DATE.json and records meta", async () => {
   const s = await seeded(3), d = fakeDownloads();
   assert.equal((await runBackup(s, d, T)).status, "done");
   const o = d.log.downloads[0];
-  assert.equal(o.filename, "Sheaf/sheaf-backup-2026-11-24.json");
+  assert.equal(o.filename, "Sheaf/sheaf-spare-copy-2026-11-24.json");
   assert.equal(o.conflictAction, "uniquify");
   assert.equal(o.saveAs, false);
   assert.ok(o.url.startsWith("data:application/json;charset=utf-8,"));

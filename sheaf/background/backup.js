@@ -65,7 +65,7 @@ export async function runBackup(store, downloads, now, { timeoutMs = DOWNLOAD_TI
   try {
     id = await downloadAndWait(downloads, {
       url: "data:application/json;charset=utf-8," + encodeURIComponent(toJson(records, now)),
-      filename: `${PRODUCT_NAME}/${PRODUCT_NAME.toLowerCase()}-backup-${dateStamp(now)}.json`,
+      filename: `${PRODUCT_NAME}/${PRODUCT_NAME.toLowerCase()}-spare-copy-${dateStamp(now)}.json`,
       conflictAction: "uniquify",
       saveAs: false,
     }, timeoutMs);
