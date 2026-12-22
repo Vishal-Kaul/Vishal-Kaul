@@ -64,9 +64,9 @@ Sheaf works without this. Until you press **Connect Google**, the line at the to
 
 ## Export, import and the spare copy
 
-- **Export** (top right of the library) downloads your saved pages as a backup file (JSON) or a spreadsheet (CSV, opens in Sheets or Excel).
+- **Export** (top right of the library) downloads your saved pages as a spare copy (JSON) or a spreadsheet (CSV, opens in Sheets or Excel).
 - **Import** reads a Sheaf JSON or CSV file. It also reads a spreadsheet you made or edited yourself, as long as it has a column of links (a "Link" or "URL" heading helps; "Site", "Category" and "Visits" columns are picked up by name). Pages you already have are merged, not duplicated.
-- **Spare copy file, once a week.** This is separate from the Google sync, which is live. After the first day (or your 20th saved page), and then once a week, Sheaf writes one file with your whole library into your Downloads folder, in a folder called `Sheaf`. It keeps the latest 4. It is a spare in case something goes wrong, and it works whether or not you connect Google. You can turn it off at the bottom of the library, where it reads "Spare copy file in Downloads, once a week: on".
+- **Spare copy file, once a week.** This is separate from the Google sync, which is live. After the first day (or your 20th saved page), and then once a week, Sheaf writes one file with your whole library (`sheaf-spare-copy-` and the date) into your Downloads folder, in a folder called `Sheaf`. It keeps the latest 4. It is a spare in case something goes wrong, and it works whether or not you connect Google. You can turn it off at the bottom of the library, where it reads "Weekly spare copy in Downloads: on".
 
 To restore: open the library, click **Import**, and choose a spare copy file.
 
