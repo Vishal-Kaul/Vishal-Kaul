@@ -1,6 +1,6 @@
 // The save shortcut as the user really has it, for the popup and the library.
 // Chrome may leave the suggested key unassigned (another extension or the system
-// owns it), and the user can change it, so the label is always read, never assumed.
+// owns it), and the user can change it, so the keys are always read, never assumed.
 
 export const SAVE_COMMAND = "save-and-close";
 export const SHORTCUTS_URL = "chrome://extensions/shortcuts";
@@ -48,7 +48,16 @@ export function openShortcutSettings() {
 // the command unassigned.
 export const FALLBACK_SHORTCUT = "Alt+Shift+S";
 
-// What to show the user: the assigned keys, else the built-in ones. Never null.
-export async function shortcutLabel(commands = globalThis.chrome?.commands, nav = globalThis.navigator) {
-  return (await getShortcut(commands, nav)) ?? formatShortcut(FALLBACK_SHORTCUT, isMac(nav));
+// The built-in keys as keycaps. The first key is "Option" on a Mac keyboard and "Alt"
+// on every other, so it carries both names and the same words suit everybody.
+export const DEFAULT_KEYS = ["Option / Alt", "Shift", "S"];
+
+// What to show the user, one entry per keycap. The built-in keys (assigned or not)
+// read the same on every computer; keys the user chose in Chrome are shown as Chrome
+// reports them ("Ctrl+Shift+Y" as three caps, a Mac's "⇧⌘Y" as one). Never empty.
+export async function shortcutKeys(commands = globalThis.chrome?.commands, nav = globalThis.navigator) {
+  const mac = isMac(nav);
+  const label = await getShortcut(commands, nav);
+  if (label === null || label === formatShortcut(FALLBACK_SHORTCUT, mac)) return [...DEFAULT_KEYS];
+  return label.split("+").map((k) => k.trim()).filter(Boolean);
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatShortcut, isMac, getShortcut, SHORTCUTS_URL } from "../shared/shortcut.js";
+import { formatShortcut, isMac, getShortcut, shortcutKeys, DEFAULT_KEYS, SHORTCUTS_URL } from "../shared/shortcut.js";
 
 test("formatShortcut leaves the keys as Chrome reports them off the Mac", () => {
   assert.equal(formatShortcut("Alt+Shift+S", false), "Alt+Shift+S");
@@ -45,11 +45,31 @@ test("the settings address is Chrome's shortcut page", () => {
   assert.equal(SHORTCUTS_URL, "chrome://extensions/shortcuts");
 });
 
-test("shortcutLabel falls back to the built-in keys when none is assigned", async () => {
-  const { shortcutLabel } = await import("../shared/shortcut.js");
-  const none = { getAll: async () => [{ name: "save-and-close", shortcut: "" }] };
-  const set = { getAll: async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }] };
-  assert.equal(await shortcutLabel(none, { platform: "Win32" }), "Alt+Shift+S");
-  assert.equal(await shortcutLabel(none, { platform: "MacIntel" }), "⌥⇧S");
-  assert.equal(await shortcutLabel(set, { platform: "Win32" }), "Ctrl+Shift+Y");
+const cmd = (shortcut) => ({ getAll: async () => [{ name: "save-and-close", shortcut }] });
+const WIN = { platform: "Win32" };
+const MAC = { platform: "MacIntel" };
+
+test("the built-in keys read Option / Alt, Shift, S on every computer, assigned or not", async () => {
+  const caps = ["Option / Alt", "Shift", "S"];
+  assert.deepEqual(DEFAULT_KEYS, caps);
+  for (const nav of [WIN, MAC, { userAgentData: { platform: "Linux" } }, undefined]) {
+    assert.deepEqual(await shortcutKeys(cmd(""), nav), caps);
+    assert.deepEqual(await shortcutKeys(cmd("Alt+Shift+S"), nav), caps);
+    assert.deepEqual(await shortcutKeys(undefined, nav), caps);
+  }
+  // Chrome on a Mac reports the same keys as symbols, in either order
+  assert.deepEqual(await shortcutKeys(cmd("⌥⇧S"), MAC), caps);
+  assert.deepEqual(await shortcutKeys(cmd("Shift+Alt+S"), MAC), caps);
+});
+
+test("keys the user chose are shown as Chrome reports them", async () => {
+  assert.deepEqual(await shortcutKeys(cmd("Ctrl+Shift+Y"), WIN), ["Ctrl", "Shift", "Y"]);
+  assert.deepEqual(await shortcutKeys(cmd("Command+Shift+Y"), MAC), ["⇧⌘Y"]);
+  assert.deepEqual(await shortcutKeys(cmd("Alt+S"), WIN), ["Alt", "S"]);
+});
+
+test("the keycaps are a fresh list each time", async () => {
+  const a = await shortcutKeys(cmd(""), WIN);
+  a.push("X");
+  assert.equal(DEFAULT_KEYS.length, 3);
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SYNC_ALARM, SYNC_SOON_ALARM, SNAPSHOT_BEFORE_SYNC } from "../sync/engine.js";
+import { SYNC_ALARM, SYNC_SOON_ALARM, SNAPSHOT_BEFORE_SYNC, CONNECT_NEWS_MS } from "../sync/engine.js";
 import { fromSheet, toSheet, LIBRARY_HEADER } from "../lib/sheet-rows.js";
 import { normalizeState } from "../lib/sync-merge.js";
 import { normalizeUrl } from "../lib/url-key.js";
@@ -596,7 +596,7 @@ test("disconnect leaves the library and the sheet as they are and stops syncing"
   await connect(a);
   const rows = fake.shown(theSheet(fake).id, "Library");
   const s = await a.sync.disconnect();
-  assert.deepEqual(s, { connected: false, email: null, sheetId: null, sheetUrl: null, lastSyncAt: null, state: "idle", error: "", paused: null, joined: null });
+  assert.deepEqual(s, { connected: false, email: null, sheetId: null, sheetUrl: null, lastSyncAt: null, state: "idle", error: "", paused: null, joined: null, connecting: false, connectFailed: null });
   assert.equal(a.alarms.list.size, 0);
   assert.equal((await a.keys()).length, 1);
   assert.deepEqual(fake.shown(theSheet(fake).id, "Library"), rows);
@@ -946,4 +946,66 @@ test("the wait between retries keeps growing when the worker is stopped and star
   const again = wake();
   await again.syncNow();
   assert.equal(alarms.list.get(SYNC_SOON_ALARM).delayInMinutes, 1);
+});
+
+// ---- a sign-in started by a page that then closes (the popup) ----
+
+test("while Google's window is open every page hears Connecting, and a second request joins the first", async () => {
+  const { fake, device } = world();
+  let open;
+  const door = new Promise((r) => { open = r; });
+  const { identity } = fake.transport;
+  const net = { ...fake.transport, identity: { ...identity, launchWebAuthFlow: async (d) => { if (d.interactive) await door; return identity.launchWebAuthFlow(d); } } };
+  const a = device({ net });
+  await a.save(url(1));
+  const first = a.sync.connect();
+  const second = a.sync.connect();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await a.sync.status()).connecting, true);
+  assert.equal(a.notes.at(-1).connecting, true, "open pages are told");
+  assert.equal(a.notes.at(-1).connected, false);
+  open();
+  const [r1, r2] = await Promise.all([first, second]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(fake.state.windows, 1, "one window, not two");
+  await a.sync.settled();
+  const s = await a.sync.status();
+  assert.deepEqual([s.connected, s.connecting, s.connectFailed, s.state], [true, false, null, "idle"]);
+  assert.equal(a.notes.at(-1).connected, true);
+});
+
+test("a sign-in that fails is remembered for a short while, so a page opened afterwards can say so", async () => {
+  const { clock, fake, device } = world();
+  const a = device();
+  fake.state.userCancels = true;
+  const r = await a.sync.connect();
+  assert.deepEqual([r.ok, r.error, r.connected, r.connecting], [false, "cancelled", false, false]);
+  assert.deepEqual(r.connectFailed, { error: "cancelled", at: clock.now() });
+  assert.deepEqual(a.notes.at(-1).connectFailed, { error: "cancelled", at: clock.now() }, "open pages are told");
+  // a page opened later (the popup closed when Google's window opened) asks and is told
+  clock.tick(30000);
+  assert.equal((await a.sync.status()).connectFailed.error, "cancelled");
+  // and it is not said for ever
+  clock.tick(CONNECT_NEWS_MS);
+  assert.equal((await a.sync.status()).connectFailed, null);
+
+  // no connection: said as such
+  fake.state.userCancels = false;
+  fake.state.offline = true;
+  assert.equal((await a.sync.connect()).connectFailed.error, "offline");
+  // trying again forgets the old failure, and connecting clears it
+  fake.state.offline = false;
+  const ok = await a.sync.connect();
+  assert.deepEqual([ok.ok, ok.connectFailed], [true, null]);
+  await a.sync.settled();
+});
+
+test("disconnecting forgets a failed sign-in", async () => {
+  const { fake, device } = world();
+  const a = device();
+  fake.state.userCancels = true;
+  await a.sync.connect();
+  assert.ok((await a.sync.status()).connectFailed);
+  assert.equal((await a.sync.disconnect()).connectFailed, null);
 });

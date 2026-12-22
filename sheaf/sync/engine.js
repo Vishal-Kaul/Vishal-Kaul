@@ -30,6 +30,10 @@ const MAX_ERROR = 80;
 // How many times one sync reads the sheet again because it changed under it.
 const MAX_TURNS = 3;
 const FAILURES_KEY = "syncFailures";
+// A sign-in that did not go through is remembered for a short while, so the page that
+// asked for it (the popup closes when Google's window opens) can say so when it is next open.
+const CONNECT_FAILED_KEY = "syncConnectFailed";
+export const CONNECT_NEWS_MS = 2 * 60000;
 
 export function createSync({
   store,
@@ -56,10 +60,25 @@ export function createSync({
   let synced = null; // the local library as of the last finished sync, to tell real changes from echoes
   let paused = null; // { removed, total } when a merge is waiting for the user's yes
   let joined = null; // { received, sent }: what this computer's first sync with its sheet did
+  let connecting = null; // the sign-in under way, if any: Google's window is open
 
   const setMeta = (patch) => serial(() => store.setMeta(patch));
   const local = async () => ({ records: await store.all(), tombstones: await store.tombstones() });
   const print = (state) => JSON.stringify(normalizeState(state));
+
+  // { error: "cancelled" | "offline" | "error", at } for a sign-in that failed a moment ago.
+  async function connectFailed() {
+    try {
+      const f = (await session.get(CONNECT_FAILED_KEY))[CONNECT_FAILED_KEY];
+      return f && now() - f.at < CONNECT_NEWS_MS && now() >= f.at ? f : null;
+    } catch { return null; }
+  }
+  const setConnectFailed = async (error) => {
+    try {
+      if (error) await session.set({ [CONNECT_FAILED_KEY]: { error: error === "cancelled" || error === "offline" ? error : "error", at: now() } });
+      else await session.remove(CONNECT_FAILED_KEY);
+    } catch { /* the page that asked still gets its answer */ }
+  };
 
   async function status() {
     const meta = await store.getMeta();
@@ -75,6 +94,9 @@ export function createSync({
       error: connected && !running ? meta.lastSyncError || "" : "",
       paused: connected ? paused : null,
       joined: connected ? joined : null,
+      // true while Google's sign-in window is open, whichever page asked for it
+      connecting: !!connecting,
+      connectFailed: connecting ? null : await connectFailed(),
     };
   }
   const tell = async () => { try { notify(await status()); } catch { /* nobody is listening */ } };
@@ -300,19 +322,32 @@ export function createSync({
       if ((await store.getMeta()).syncEmail) syncNow();
     },
 
-    async connect(given) {
-      const r = await auth.connect(given);
-      if (!r.ok) return { ...(await status()), ok: false, error: r.error };
-      epoch++;
-      synced = null;
-      paused = null;
-      joined = null;
-      greet = true;
-      await setFailed(0);
-      await api.settled();
-      await ensureAlarms();
-      syncNow(); // not awaited: the page shows "syncing" and hears when it is done
-      return { ...(await status()), ok: true };
+    // One sign-in at a time: a second page that asks while Google's window is open gets
+    // the answer of the first. The worker owns the whole of it, so the page that asked
+    // may close meanwhile (the popup does); every open page hears how it went.
+    connect(given) {
+      connecting ??= (async () => {
+        await setConnectFailed(null);
+        // After a turn of the loop: by then `connecting` is set, and the pages hear it.
+        Promise.resolve().then(tell);
+        const r = await auth.connect(given);
+        if (!r.ok) await setConnectFailed(r.error);
+        return r;
+      })().then(async (r) => {
+        connecting = null;
+        if (!r.ok) { await tell(); return { ...(await status()), ok: false, error: r.error }; }
+        epoch++;
+        synced = null;
+        paused = null;
+        joined = null;
+        greet = true;
+        await setFailed(0);
+        await api.settled();
+        await ensureAlarms();
+        syncNow(); // not awaited: the page shows "syncing" and hears when it is done
+        return { ...(await status()), ok: true };
+      }, (e) => { connecting = null; throw e; });
+      return connecting;
     },
 
     async disconnect() {
@@ -324,6 +359,7 @@ export function createSync({
       joined = null;
       greet = false;
       await setFailed(0);
+      await setConnectFailed(null);
       await auth.disconnect();
       await ensureAlarms();
       await tell();
