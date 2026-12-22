@@ -38,9 +38,13 @@ a { color: inherit; }
 }
 .search input::placeholder { color: var(--color-ink-3); opacity: 1; }
 .search:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
-.hint { color: var(--color-ink-3); margin-right: 14px; white-space: nowrap; }
-.hint .kbd { margin: 0 1px; }
+/* The keys to save a tab: words and keycaps on one line, set apart evenly. */
+.hint { display: inline-flex; align-items: center; gap: 4px; color: var(--color-ink-3); white-space: nowrap; }
+#shortcut-hint { height: 20px; margin-right: 14px; }
 .hint .plus { color: var(--color-ink-3); }
+.hint > span:first-child { margin-right: 2px; }
+.hint > span:last-child:not(:first-child) { margin-left: 2px; }
+#shortcut-foot { display: none; }
 .hint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .hint a:hover { color: var(--color-ink); }
 .toplink {
@@ -79,6 +83,7 @@ a { color: inherit; }
 #sync-status .sep { font-weight: 400; }
 #sync-note { color: var(--color-ink-2); min-width: 0; }
 #sync-status:not([hidden]) ~ #sync-note { margin-left: 14px; color: var(--color-ink-3); }
+#sync-note .less { display: none; }
 /* The mark before the words: full when in step, hollow while waiting, vermilion when it needs you. */
 #sync-dot { flex: none; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; border: 1.5px solid var(--color-control); }
 #sync-dot.ok { background: var(--color-success); border-color: var(--color-success); }
@@ -90,6 +95,8 @@ a { color: inherit; }
 .btn:hover { background: var(--color-ink-raised); border-color: var(--color-ink-raised); }
 .btn.plain { background: var(--color-sheet); border-color: var(--color-control); color: var(--color-ink); }
 .btn.plain:hover { background: var(--color-white); border-color: var(--color-ink); }
+/* Waiting for Google: the button keeps its place and cannot be pressed. */
+.btn[aria-disabled="true"], .btn[aria-disabled="true"]:hover { background: var(--color-ink-2); border-color: var(--color-ink-2); cursor: default; }
 #sync-links button, #sync-links a {
   border: 0; background: none; padding: 0; color: inherit;
   text-decoration: underline; text-underline-offset: 2px;
@@ -298,18 +305,25 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 #backup-toggle { border: 0; background: none; padding: 0; text-align: left; color: inherit; }
 #backup-toggle .state { text-decoration: underline; text-underline-offset: 2px; }
 #backup-toggle:hover .state { color: var(--color-ink); }
+#backup-toggle .status { white-space: nowrap; }
 
 /* ---- narrower windows ---- */
 @media (max-width: 1100px) {
   #topbar, #syncbar, main { padding-inline: 20px; }
   #topbar .left { gap: 24px; }
-  .hint { display: none; }
   .search { flex: 1 1 360px; max-width: 360px; }
+}
+
+/* ---- no room beside the search box for the shortcut: it is said at the foot of the page ---- */
+@media (max-width: 959px) {
+  #shortcut-hint { display: none; }
+  #shortcut-foot { display: inline-flex; }
 }
 
 /* ---- the Google line keeps to what fits: the longer words are for a wide window ---- */
 @media (max-width: 900px) {
   #sync-note .more { display: none; }
+  #sync-note .less { display: inline; }
 }
 
 /* ---- the tab row needs the full width: range and arrows move above it ---- */
@@ -354,10 +368,15 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
   .row.editing > .c-visits { display: none; }
   .row.editing { grid-template-areas: "check name name" "check link link" "check cat cat"; }
 
-  /* The Google line is two rows of fixed height: what it says, then what can be pressed. */
+  /* The Google line keeps one height: two lines for what it says, then what can be pressed. */
   #syncbar { height: auto; padding: 10px 16px 8px; }
-  #sync { flex-wrap: wrap; align-content: flex-start; gap: 6px 16px; min-height: 64px; }
-  #sync-line { order: -1; flex: 1 0 100%; min-height: 18px; white-space: normal; }
+  #sync { flex-wrap: wrap; align-content: flex-start; gap: 6px 16px; min-height: 82px; }
+  #sync-line { order: -1; flex: 1 0 100%; flex-wrap: wrap; align-content: flex-start; min-height: 36px; white-space: normal; }
+  /* The quiet words take the second line, under the status and in line with its words. */
+  #sync-status:not([hidden]) ~ #sync-note { flex: 1 0 100%; margin-left: 0; }
+  #sync-dot:not([hidden]) ~ #sync-note { padding-left: 17px; }
+  #backup-toggle .status { display: block; }
+  #backup-toggle .status .sep { display: none; }
   #sync-links { margin-left: 0; min-height: 40px; }
   #sync .btn { height: 40px; }
 

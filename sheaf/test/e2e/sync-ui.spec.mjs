@@ -77,8 +77,8 @@ const arm = (page) => page.evaluate(() => {
   };
 });
 // The quiet words after the status; the longer ones are left out of a narrow window.
-const LOCAL = "Your sites are kept on this computer only\\.( Connect to keep them in your own Google Sheet, on every device\\.)?";
-const LIVE = "( Every save, edit and delete goes to your sheet within seconds)?";
+const LOCAL = "Your sites are kept on this computer only\\. Connect to keep them in your (own Google Sheet, on every device|Google Sheet)\\.";
+const LIVE = " (Every save, edit and delete goes to your sheet within seconds|Saves and deletes sync in seconds)";
 const NOT_CONNECTED = new RegExp(`^Connect Google ${LOCAL}$`);
 const SYNCED = new RegExp(`^Synced with Google · just now${LIVE} Open sheet · Disconnect$`);
 const line = (page) => page.evaluate(() => window.__line());
@@ -129,7 +129,7 @@ async function deleteElsewhere(keys) {
 const STATES = {
   "not-connected": { want: NOT_CONNECTED, go: async () => {} },
   connecting: {
-    want: /^Connecting…$/,
+    want: /^Connect Google Connecting…$/,
     go: async (page) => { await hold("signIn"); await page.locator("#sync button").click(); },
     leave: async (page) => { await release("signIn"); await connected(page); },
   },
@@ -188,10 +188,21 @@ test("the first connect on a computer with saved sites: Connecting…, then one 
   await sheetFromElsewhere(2);
   const page = await open();
   await hold("signIn");
+  const where = await page.locator("#sync button").boundingBox();
+  const wordsAt = await page.locator("#sync-note").evaluate((n) => n.getBoundingClientRect().x);
   await page.locator("#sync button").click();
-  await waitLine(page, /^Connecting…$/);
+  await waitLine(page, /^Connect Google Connecting…$/);
   assert.equal(await page.locator("#sync-status").innerText(), "Connecting…");
-  assert.equal(await page.locator("#sync button, #sync a").count(), 0, "nothing to press twice");
+  // the button keeps its place under the pointer and the words stay beside it; it cannot be pressed twice
+  assert.deepEqual(await page.locator("#sync button").boundingBox(), where);
+  assert.equal(await page.locator("#sync-dot").evaluate((n) => n.getBoundingClientRect().x), wordsAt, "the words start where they did");
+  assert.equal(await page.locator("#sync button").getAttribute("aria-disabled"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "sync-act", "the keyboard stays on it");
+  assert.equal(await page.locator("#sync a").count(), 0);
+  const windows = await w(() => self.__fake.state.windows);
+  await page.locator("#sync button").click({ force: true });
+  await sleep(150);
+  assert.equal(await w(() => self.__fake.state.windows), windows, "a second press opens no second window");
   await release("signIn");
   await waitLine(page, /^Added 2 sites from Google and sent 3 of yours\. Open sheet · Disconnect$/);
   assert.equal(await page.locator("#sync-status").innerText(), "Added 2 sites from Google and sent 3 of yours.");
@@ -285,8 +296,8 @@ test("a cancelled or failed sign-in goes back to Connect Google with a few words
   await seed(2);
   const page = await open();
   await w(() => { self.__fake.state.userCancels = true; });
-  await page.locator("#sync button").click();
   const where = await page.locator("#sync button").boundingBox();
+  await page.locator("#sync button").click();
   await waitLine(page, /^Connect Google Sign-in was cancelled$/);
   await quiet(page);
   assert.deepEqual(await page.locator("#sync button").boundingBox(), where, "the control stays under the pointer");
@@ -296,7 +307,7 @@ test("a cancelled or failed sign-in goes back to Connect Google with a few words
   // pressed again straight away: the old words do not sit beside "Connecting…"
   await hold("signIn");
   await page.locator("#sync button").click();
-  await waitLine(page, /^Connecting…$/);
+  await waitLine(page, /^Connect Google Connecting…$/);
   await release("signIn");
   await waitLine(page, /^Connect Google Sign-in was cancelled$/);
 
@@ -632,7 +643,7 @@ test("popup, not connected: says the sites are on this computer only and offers 
   const asked = () => w(() => self.__fake.state.calls.length + self.__fake.state.windows + self.__fake.state.silentAttempts);
   const before = await asked();
   const popup = await openPopup();
-  assert.equal(await foot(popup), "On this computer only Connect Google");
+  assert.equal(await foot(popup), "Saved on this computer Connect Google");
   assert.equal(await popup.locator("#google button").count(), 1);
   assert.equal(await popup.locator("#google-text").getAttribute("role"), "status");
   const height = (await popup.locator("#google").boundingBox()).height;
@@ -647,8 +658,8 @@ test("popup, not connected: says the sites are on this computer only and offers 
   await popup.close();
   // a library opened meanwhile knows a sign-in is under way
   const page = await open();
-  await waitLine(page, /^Connecting…$/);
-  assert.equal(await page.locator("#sync button").count(), 0);
+  await waitLine(page, /^Connect Google Connecting…$/);
+  assert.equal(await page.locator("#sync button").getAttribute("aria-disabled"), "true", "in its place, not to be pressed");
   await release("signIn");
   // and it hears how it went, with the sentence about the first merge
   await waitLine(page, /^Added 2 sites from Google and sent 3 of yours\. Open sheet · Disconnect$/);
@@ -677,8 +688,13 @@ test("popup: a sign-in that was cancelled is said the next time the popup or the
 
   const again = await openPopup();
   assert.equal(await foot(again), "Sign-in was cancelled Connect Google");
+  // said once: the person has seen it, so a page opened afterwards does not repeat it
+  await again.waitForFunction(async () => !(await chrome.runtime.sendMessage({ type: "sync-status" })).connectFailed);
   const page = await open();
-  await waitLine(page, /^Connect Google Sign-in was cancelled$/);
+  assert.match(await line(page), NOT_CONNECTED);
+  const later = await openPopup();
+  assert.equal(await foot(later), "Saved on this computer Connect Google");
+  await later.close();
   await page.close();
 
   // a popup left open (the sign-in needed no window) shows the answer itself
@@ -730,6 +746,94 @@ test("popup, connected: offline reads Not synced yet, and a sign-in or a paused 
   assert.equal(await foot(popup), "Sync paused Review in library ↗");
   assert.ok(await popup.evaluate(() => document.body.scrollWidth) <= 300);
   await popup.close();
+});
+
+test("a sign-in cancelled from the popup is said in a library that opens first, once, and not again on reload", async () => {
+  await reset();
+  await seed(2);
+  const popup = await openPopup();
+  await hold("signIn");
+  await popup.locator("#google button").click();
+  await waitFoot(popup, /^Connecting to Google…$/);
+  await popup.close();
+  await w(() => { self.__fake.state.userCancels = true; });
+  await release("signIn");
+  await w(async () => { while ((await self.__sheaf.sync.status()).connecting) await new Promise((r) => setTimeout(r, 20)); });
+  const page = await open();
+  await page.bringToFront();
+  await waitLine(page, /^Connect Google Sign-in was cancelled$/);
+  await page.reload();
+  await page.waitForSelector("[data-ready]");
+  await arm(page);
+  assert.match(await line(page), NOT_CONNECTED);
+  await page.close();
+});
+
+test("popup: the keyboard stays on the Google line through a cancelled sign-in, and no answer from the worker brings the button back", async () => {
+  await reset();
+  await seed(2);
+  await w(() => { self.__fake.state.userCancels = true; });
+  const popup = await openPopup();
+  await hold("signIn");
+  await popup.locator("#google button").focus();
+  await popup.keyboard.press("Enter");
+  await waitFoot(popup, /^Connecting to Google…$/);
+  await release("signIn");
+  await waitFoot(popup, /^Sign-in was cancelled Connect Google$/);
+  assert.equal(await popup.evaluate(() => document.activeElement.id), "google-connect");
+  assert.ok((await popup.locator("#google-text").boundingBox()).height <= 16, "one line");
+  await popup.close();
+
+  // the worker never answers the request (it was restarted): the popup asks how things stand
+  await reset();
+  const silent = await env.context.newPage();
+  await silent.setViewportSize({ width: 300, height: 400 });
+  await silent.addInitScript(() => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (msg, ...rest) => (msg?.type === "sync-connect" ? Promise.reject(new Error("no answer")) : send(msg, ...rest));
+  });
+  await silent.goto(`chrome-extension://${env.extensionId}/popup/popup.html`);
+  await silent.waitForSelector("[data-ready]");
+  await silent.locator("#google button").click();
+  await waitFoot(silent, /^Saved on this computer Connect Google$/);
+  await silent.close();
+});
+
+test("a Reconnect that is cancelled says so in the line, and Reconnect Google stays", async () => {
+  await reset();
+  await seed(3);
+  const page = await open();
+  await connect(page);
+  await STATES.reconnect.go(page);
+  await waitLine(page, STATES.reconnect.want);
+  await w(() => { self.__fake.state.userCancels = true; });
+  const where = await page.locator("#sync button", { hasText: "Reconnect Google" }).boundingBox();
+  await page.locator("#sync button", { hasText: "Reconnect Google" }).click();
+  await waitLine(page, /^Reconnect Google Sign-in was cancelled Open sheet · Disconnect$/);
+  assert.deepEqual(await page.locator("#sync button", { hasText: "Reconnect Google" }).boundingBox(), where);
+  // the words leave by themselves
+  await waitLine(page, STATES.reconnect.want, 9000);
+  await w(() => { self.__fake.state.userCancels = false; });
+  await STATES.reconnect.leave(page);
+  await page.close();
+});
+
+test("in a narrow window the line still says why to connect and that the sync is live, in fewer words", async () => {
+  await reset();
+  await seed(3);
+  const page = await open(768, 800);
+  assert.equal(await line(page), "Connect Google Your sites are kept on this computer only. Connect to keep them in your Google Sheet.");
+  await connect(page);
+  for (const width of [768, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await line(page), "Synced with Google · just now Saves and deletes sync in seconds Open sheet · Disconnect");
+    const note = await page.locator("#sync-note").boundingBox();
+    assert.ok(note.x >= 0 && note.x + note.width <= width, `whole at ${width}`);
+    assert.equal(await sideways(page), 0);
+  }
+  await page.setViewportSize({ width: 1024, height: 800 });
+  assert.match(await line(page), /Every save, edit and delete goes to your sheet within seconds/);
+  await page.close();
 });
 
 // Last in this file: the page clock it moves belongs to the whole browser.
@@ -786,7 +890,7 @@ test("on a phone the words stay at the same height from not connected to Connect
   assert.ok(button.height >= 40);
   await hold("signIn");
   await page.locator("#sync button").click();
-  await waitLine(page, /^Connecting…$/);
+  await waitLine(page, /^Connect Google Connecting…$/);
   assert.equal(await textTop("#sync-status"), before);
   await w(() => { self.__fake.state.userCancels = true; });
   await release("signIn");

@@ -220,7 +220,7 @@ test("undoing a 3,000-row delete is one quick write", async () => {
 });
 
 test("the header hint shows Option / Alt, Shift, S on every computer, and keys chosen in Chrome as they are set", async () => {
-  const builtIn = "Press Option / Alt+Shift+S on any tab to save it";
+  const builtIn = "Press Option / Alt + Shift + S on any tab to save it";
   const hint = async (page) => (await page.innerText("#shortcut-hint")).replace(/\s+/g, " ");
   let page = await openLibrary();
   assert.equal(await hint(page), builtIn);
@@ -248,6 +248,33 @@ test("the header hint shows Option / Alt, Shift, S on every computer, and keys c
   await page.close();
 });
 
+test("the shortcut is on the page at every width: in the top bar where there is room, at the foot where there is not", async () => {
+  const page = await openLibrary();
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, top] of [[1440, true], [1024, true], [960, true], [768, false], [390, false]]) {
+    await page.setViewportSize({ width, height: 800 });
+    const shown = await page.evaluate(() => [...document.querySelectorAll(".hint")].filter((n) => n.getClientRects().length).map((n) => {
+      const r = n.getBoundingClientRect();
+      return { id: n.id, text: n.innerText.replace(/\s+/g, " ").trim(), x: r.x, right: r.right, h: r.height, tops: new Set([...n.children].map((c) => Math.round(c.getBoundingClientRect().y + c.getBoundingClientRect().height / 2))).size };
+    }));
+    assert.equal(shown.length, 1, `shown once at ${width}`);
+    const [hint] = shown;
+    assert.equal(hint.id, top ? "shortcut-hint" : "shortcut-foot", `at ${width}`);
+    assert.equal(hint.text, top ? "Press Option / Alt + Shift + S on any tab to save it" : "Save a tab: Option / Alt + Shift + S");
+    assert.ok(hint.x >= 0 && hint.right <= width && hint.tops === 1, `whole and on one line at ${width}`);
+    if (top) {
+      // clear of the search box and of Import
+      const [search, imp] = await Promise.all([".search", "#import"].map((s) => page.locator(s).boundingBox()));
+      assert.ok(hint.x >= search.x + search.width + 16 && hint.right <= imp.x, `beside the search box at ${width}`);
+      // the plus signs have room on both sides
+      const gaps = await page.evaluate(() => { const k = [...document.querySelectorAll("#shortcut-hint > *")].map((n) => n.getBoundingClientRect()); return k.slice(1).map((r, i) => Math.round(r.x - k[i].right)); });
+      assert.ok(gaps.every((g) => g >= 4), `gaps ${gaps}`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  }
+  await page.close();
+});
+
 test("the footer names the weekly file for what it is, a spare copy in Downloads, and says when it was last written", async () => {
   const { worker } = env;
   const setMeta = (patch) => worker.evaluate((p) => self.__sheaf.store.setMeta(p), patch);
@@ -255,22 +282,30 @@ test("the footer names the weekly file for what it is, a spare copy in Downloads
     (src) => new RegExp(src).test(document.getElementById("backup-toggle").textContent), re.source);
   await setMeta({ lastBackupAt: null, backupFailedAt: null, backupSkippedAt: null });
   const page = await openLibrary();
-  await footer(page, /^Spare copy file in Downloads, once a week: on · first one in 1 day$/);
+  await footer(page, /^Weekly spare copy in Downloads: on · first one in 1 day$/);
 
   await setMeta({ backupFailedAt: Date.now() });
-  await footer(page, /^Spare copy file in Downloads, once a week: on · the last one failed$/);
+  await footer(page, /^Weekly spare copy in Downloads: on · the last one failed$/);
 
   const result = await worker.evaluate(() => self.__sheaf.backupNow());
   assert.equal(result.status, "done");
   const when = await page.evaluate(() => new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" }));
-  await footer(page, new RegExp(`^Spare copy file in Downloads, once a week: on · last written ${when}$`));
+  await footer(page, new RegExp(`^Weekly spare copy in Downloads: on · last written ${when}$`));
 
   await page.locator("#backup-toggle").click();
-  await footer(page, /^Spare copy file in Downloads, once a week: off$/);
+  await footer(page, /^Weekly spare copy in Downloads: off$/);
   await page.locator("#backup-toggle").click();
-  await footer(page, /^Spare copy file in Downloads, once a week: on · last written/);
+  await footer(page, /^Weekly spare copy in Downloads: on · last written/);
   // nothing on the page can be read as "my sites are only backed up once a week"
-  assert.doesNotMatch(await page.locator("body").innerText(), /weekly backup|backup:/i);
+  assert.doesNotMatch(await page.locator("body").innerText(), /backup/i);
+  // only the part a press changes is underlined, and the status is never broken in two
+  const marks = await page.locator("#backup-toggle").evaluate((n) => [getComputedStyle(n).textDecorationLine, n.querySelector(".state").textContent, getComputedStyle(n.querySelector(".state")).textDecorationLine, getComputedStyle(n.querySelector(".status")).whiteSpace]);
+  assert.deepEqual(marks, ["none", "on", "underline", "nowrap"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lines = await page.locator("#backup-toggle").evaluate((n) => { const top = (c) => { const r = document.createRange(); r.selectNodeContents(c); return [...r.getClientRects()].map((x) => Math.round(x.top)); }; return { name: top(n.firstChild), status: [...new Set(top(n.querySelector(".status")))] }; });
+  assert.equal(lines.status.length, 1, "the status is on one line");
+  assert.ok(lines.status[0] > lines.name[0], "on a line of its own under the name on a phone");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
   await page.close();
 });
 
@@ -335,7 +370,7 @@ test("a storage failure is reported as what it is: import, delete", async () => 
 test("Export offers the backup file first and the spreadsheet has every column", async () => {
   const page = await openLibrary();
   await page.locator("#export").click();
-  assert.deepEqual(await page.locator("#export-menu button").allInnerTexts(), ["Backup file (JSON)", "Spreadsheet (CSV)"]);
+  assert.deepEqual(await page.locator("#export-menu button").allInnerTexts(), ["Spare copy (JSON)", "Spreadsheet (CSV)"]);
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-csv").click()]);
   assert.match(download.suggestedFilename(), /^sheaf-export-\d{4}-\d\d-\d\d\.csv$/);
   const fs = await import("node:fs");

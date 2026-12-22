@@ -32,7 +32,7 @@
     <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden>
     <span id="export-wrap">
       <button type="button" id="export" class="toplink" aria-expanded="false" aria-controls="export-menu">Export</button>
-      <span id="export-menu" hidden><button type="button" id="export-json">Backup file (JSON)</button><button type="button" id="export-csv">Spreadsheet (CSV)</button></span>
+      <span id="export-menu" hidden><button type="button" id="export-json">Spare copy (JSON)</button><button type="button" id="export-csv">Spreadsheet (CSV)</button></span>
     </span>
   </div>
 </header>
@@ -59,6 +59,7 @@
   <div id="settings">
     <div class="left">
       <button type="button" id="backup-toggle" role="switch"></button>
+      <span id="shortcut-foot" class="hint"></span>
       <span id="ai-prompt" hidden></span>
     </div>
     <div class="right" id="pager-bottom" hidden>

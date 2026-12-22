@@ -230,7 +230,7 @@ async function reloadWhenIdle() {
 
 // The weekly file is a spare copy and nothing more: the name says what it is and where it
 // goes, so nobody reads it as "my sites are only backed up once a week".
-const BACKUP_NAME = "Spare copy file in Downloads, once a week";
+const BACKUP_NAME = "Weekly spare copy in Downloads";
 function renderBackup() {
   const on = meta.settings.backup;
   const status = on ? backupStatus() : "";
@@ -239,9 +239,12 @@ function renderBackup() {
   if ($("backup-toggle").dataset.shape === shape) return;
   $("backup-toggle").dataset.shape = shape;
   $("backup-toggle").setAttribute("aria-checked", String(on));
+  // Only "on" / "off" is underlined, the part a press changes. The status never breaks
+  // in the middle: in a narrow window it moves to a line of its own, whole.
   $("backup-toggle").replaceChildren(
-    el("span", { class: "state", text: `${BACKUP_NAME}: ${on ? "on" : "off"}` }),
-    ...(status ? [sep(), status] : []),
+    `${BACKUP_NAME}: `,
+    el("span", { class: "state", text: on ? "on" : "off" }),
+    ...(status ? [el("span", { class: "status" }, [sep(), status])] : []),
   );
 }
 
@@ -349,25 +352,28 @@ function ago(t) {
   return relative.format(-Math.floor(s / (DAY_MS / 1000)), "day");
 }
 
-// The quiet words after the status. `more` is left out where the window is narrow.
+// The quiet words after the status: `more` in a wide window, `less` (the same thing in
+// fewer words) in a narrow one.
 const NOTES = {
   // not connected: where the sites are now, and what connecting is for
-  local: { lead: "Your sites are kept on this computer only.", more: " Connect to keep them in your own Google Sheet, on every device." },
+  local: { lead: "Your sites are kept on this computer only.", more: " Connect to keep them in your own Google Sheet, on every device.", less: " Connect to keep them in your Google Sheet." },
   // connected and up to date: the sync is live, nothing waits for a weekly run
-  live: { more: "Every save, edit and delete goes to your sheet within seconds" },
+  live: { more: "Every save, edit and delete goes to your sheet within seconds", less: "Saves and deletes sync in seconds" },
 };
 
 // What the line says and offers:
-//   act   [label, handler, kind]: the one button, first on the line ("primary" is the solid one)
+//   act   [label, handler, kind]: the one button, first on the line ("primary" is the solid one);
+//         with no handler it keeps its place but cannot be pressed (a sign-in is under way)
 //   dot   ok | busy | wait | alert: the mark before the words
 //   text  the status, read out when it changes;  when: a time shown after it
 //   note  a key of NOTES;  open: the sheet's address;  off: Disconnect is offered
 function syncView() {
   const s = syncStatus;
-  if (connecting || s?.connecting) return { dot: "busy", text: "Connecting…" };
+  // The button stays where it was pressed, so the words beside it do not jump under the pointer.
+  if (connecting || s?.connecting) return { act: [s?.connected ? "Reconnect Google" : "Connect Google", null, "primary"], dot: "busy", text: "Connecting…" };
   if (!s?.connected) return { act: ["Connect Google", syncConnect, "primary"], ...(syncSaid ? { text: syncSaid.text } : { note: "local" }) };
   const rest = { open: s.sheetUrl, off: true };
-  if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect, "primary"], dot: "alert", text: "Google needs you to sign in again", ...rest };
+  if (s.state === "needs-reconnect") return { act: ["Reconnect Google", syncConnect, "primary"], dot: "alert", text: syncSaid?.text || "Google needs you to sign in again", ...rest };
   if (s.paused) return { act: ["Go ahead", syncGoAhead, "plain"], dot: "alert", text: `Sync paused · it would remove ${s.paused.removed} of ${sites(s.paused.total)}`, off: true };
   if (syncSaid) return { dot: "ok", text: syncSaid.text, ...rest };
   if (s.state === "offline" || s.state === "error") return { dot: "wait", text: "Not synced yet · will retry", ...rest };
@@ -402,17 +408,18 @@ function renderSync() {
   if (note.dataset.note !== (v.note || "")) {
     note.dataset.note = v.note || "";
     const words = NOTES[v.note] || {};
-    note.replaceChildren(...[words.lead && el("span", { class: "lead", text: words.lead }), words.more && el("span", { class: "more", text: words.more })].filter(Boolean));
+    note.replaceChildren(...["lead", "more", "less"].filter((k) => words[k]).map((k) => el("span", { class: k, text: words[k] })));
   }
   const acts = $("sync-acts");
   const links = $("sync-links");
-  const shape = [v.act?.[0], v.open, v.off].join("|");
+  const shape = [v.act?.[0], v.act && !v.act[1], v.open, v.off].join("|");
   if (shape === syncShape) return;
   // The controls are rebuilt only when they change, and the keyboard stays on the line.
   const had = root.contains(document.activeElement) ? document.activeElement.id : null;
   if (document.activeElement !== document.body && !had) syncFocus = false;
   syncShape = shape;
-  const act = v.act && el("button", { type: "button", id: "sync-act", class: `btn ${v.act[2]}`, text: v.act[0], onclick: v.act[1] });
+  // Not `disabled`: a button that is waiting keeps the keyboard focus it had.
+  const act = v.act && el("button", { type: "button", id: "sync-act", class: `btn ${v.act[2]}`, text: v.act[0], ...(v.act[1] ? { onclick: v.act[1] } : { "aria-disabled": "true" }) });
   const quiet = [
     v.open && el("a", { id: "sync-open", href: v.open, target: "_blank", rel: "noopener", text: "Open sheet" }),
     v.off && el("button", { type: "button", id: "sync-off", text: "Disconnect", onclick: syncDisconnect }),
@@ -445,6 +452,7 @@ function setSync(status) {
   if (status.connected && status.state !== "idle") unsay();
   renderSync();
   if (!status.connected) { if (!status.connecting && !connecting) awaitingJoin = false; sayFailed(status); }
+  else if (status.state === "needs-reconnect") sayFailed(status); // a Reconnect that was cancelled, from any page
   else if (awaitingJoin && status.state === "idle" && status.lastSyncAt) {
     awaitingJoin = false;
     const { received = 0, sent = 0 } = status.joined || {};
@@ -455,13 +463,15 @@ function setSync(status) {
   }
 }
 
-// A sign-in that did not go through, whichever page asked for it, is said once.
+// A sign-in that did not go through, whichever page asked for it, is said once: a page
+// that showed it to the person tells the worker, and no page opened later repeats it.
 const FAILED = { cancelled: "Sign-in was cancelled", offline: "Couldn't reach Google" };
 function sayFailed(status) {
   const f = status?.connectFailed;
   if (!f || status.connecting || connecting || f.at === failShown) return;
   failShown = f.at;
   say(FAILED[f.error] || "Couldn't connect to Google");
+  if (document.visibilityState === "visible") ask({ type: "sync-connect-seen" });
 }
 
 async function syncConnect() {
@@ -729,8 +739,12 @@ $("product-name").textContent = PRODUCT_NAME;
 document.title = PRODUCT_NAME;
 async function showShortcut() {
   // The built-in keys are three keycaps, "Option / Alt", "Shift", "S"; keys chosen in Chrome are shown as set.
-  const caps = (await shortcutKeys()).flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]);
-  $("shortcut-hint").replaceChildren("Press ", ...caps.filter(Boolean), " on any tab to save it");
+  const keys = await shortcutKeys();
+  const caps = () => keys.flatMap((k, i) => [i ? el("span", { class: "plus", text: "+" }) : null, el("kbd", { class: "kbd", text: k })]).filter(Boolean);
+  // In the top bar while there is room beside the search box; in a narrower window the
+  // same keys, in fewer words, at the foot of the page.
+  $("shortcut-hint").replaceChildren(el("span", { text: "Press " }), ...caps(), el("span", { text: " on any tab to save it" }));
+  $("shortcut-foot").replaceChildren(el("span", { text: "Save a tab: " }), ...caps());
 }
 
 initAi();
