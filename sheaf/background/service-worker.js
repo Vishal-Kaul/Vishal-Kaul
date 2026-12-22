@@ -8,6 +8,7 @@ import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
 import { getShortcut } from "../shared/shortcut.js";
+import { toastFor } from "../lib/toast.js";
 import { refineWithAi } from "./ai-bridge.js";
 import { runBackup, ensureAlarm, firstBackupDue, BACKUP_ALARM, FIRST_BACKUP_ALARM } from "./backup.js";
 
@@ -73,7 +74,28 @@ async function saveActive(override) {
   const closed = await closeSavedTab(chrome.tabs, tab.id, result.record.key);
   if (closed === "moved") refreshIcon(tab.id);
   else icon.flashDone();
+  showToast(toastFor(result.status, closed, result.record), closed === "pinned" ? tab.id : null, tab.windowId).catch(() => {});
   return { status: result.status, tab: closed };
+}
+
+// Tells the user what just happened, on the tab now in front (the saved one is
+// gone). Pages Chrome keeps extensions out of (New Tab, chrome://) show nothing;
+// the toolbar icon's done mark still does.
+async function showToast(toast, tabId, windowId) {
+  if (!toast) return;
+  if (tabId == null) {
+    await new Promise((r) => setTimeout(r, 120)); // let Chrome bring the next tab forward
+    tabId = (await chrome.tabs.query({ active: true, windowId }))[0]?.id;
+  }
+  if (tabId == null) return;
+  const msg = { type: "sheaf-toast", ...toast };
+  try {
+    await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+  } catch {
+    // A page opened before the extension was installed has no listener yet.
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content/key.js"] });
+    await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+  }
 }
 
 async function recordForTab(tabId) {

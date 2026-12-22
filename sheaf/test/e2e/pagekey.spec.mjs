@@ -49,6 +49,12 @@ test("with no Chrome shortcut, pressing the keys on a page saves that page and c
     assert.equal(records[0].category, "Portfolio");
     assert.equal(keep.isClosed(), false);
 
+    // The tab left in front says what happened, then the note goes away.
+    await waitFor(() => keep.locator("#sheaf-toast").count());
+    assert.equal(await keep.locator("#sheaf-toast").count(), 1);
+    if (process.env.SHOT) { await sleep(400); await keep.screenshot({ path: process.env.SHOT }); }
+    await waitFor(async () => (await keep.locator("#sheaf-toast").count()) === 0, 6000);
+
     // Other key combinations do nothing.
     await keep.bringToFront();
     await keep.keyboard.press("Alt+KeyS");
