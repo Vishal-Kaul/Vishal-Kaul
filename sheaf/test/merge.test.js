@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mergeImport, normalizeIncoming, recordsFromCsv, recordsFromJson, readImport } from "../lib/merge.js";
 import { toCsv, toJson } from "../lib/csv.js";
-import { newRecord } from "../lib/records.js";
+import { newRecord, upgradeRecord } from "../lib/records.js";
 
 const mk = (url, over = {}, now = 1000) =>
-  ({ ...newRecord({ url, name: "A", category: "Blog", subcategory: "Design", categorySource: "rules" }, now), ...over });
+  upgradeRecord({ ...newRecord({ url, name: "A", category: "Blog", subcategory: "Design", categorySource: "rules" }, now), ...over });
 
 test("re-importing an identical export changes nothing", () => {
   const existing = [mk("https://a.com/x", { visits: 7 }), mk("https://b.com", { visits: 3 })];
@@ -87,7 +87,8 @@ test("hostile records are sanitised and CSV export still works", async () => {
 
 test("a CSV export round-trips every field", () => {
   const rec = mk("https://a.com/x", { name: "A, B", visits: 7, savedAt: 1000, lastVisitedAt: 5000, updatedAt: 6000, category: "Product", subcategory: "Design tool", categorySource: "user" });
-  assert.deepEqual(recordsFromCsv(toCsv([rec]), 9999), [rec]);
+  // the sheet carries no edit stamp: an imported page counts as added when it was imported
+  assert.deepEqual(recordsFromCsv(toCsv([rec]), 9999), [{ ...rec, editedAt: 9999 }]);
 });
 
 test("the old six-column export still imports", () => {

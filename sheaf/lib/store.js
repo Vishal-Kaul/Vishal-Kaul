@@ -1,14 +1,23 @@
-import { SCHEMA_VERSION } from "./config.js";
-
 const PAGE = "page:";
+// A deleted page leaves a tombstone: { key, deletedAt, record }. `record` is the page as it
+// was (or null when unknown), so a delete can be taken back and merges stay exact.
+const GONE = "gone:";
+const SNAP = "snapshot:";
 const META = "meta";
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 function metaDefaults() {
-  return { schemaVersion: SCHEMA_VERSION, settings: { backup: true }, lastBackupAt: null, backups: [] };
+  // An install that has never been migrated counts as version 1; lib/migrate.js raises it.
+  return { schemaVersion: 1, settings: { backup: true }, lastBackupAt: null, backups: [] };
+}
+
+function randomId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return [...bytes].map((b) => (b % 36).toString(36)).join("");
 }
 
 export function createStore(area) {
+  let deviceId = null;
   return {
     async get(key) {
       const r = (await area.get(PAGE + key))[PAGE + key];
@@ -31,6 +40,45 @@ export function createStore(area) {
       return Object.keys(everything)
         .filter((k) => k.startsWith(PAGE))
         .map((k) => clone(everything[k]));
+    },
+    async getTombstone(key) {
+      const t = (await area.get(GONE + key))[GONE + key];
+      return t ? clone(t) : null;
+    },
+    async tombstones() {
+      const everything = await area.get(null);
+      return Object.keys(everything)
+        .filter((k) => k.startsWith(GONE))
+        .map((k) => clone(everything[k]));
+    },
+    async putTombstones(list) {
+      if (!list.length) return;
+      const items = {};
+      for (const t of list) items[GONE + t.key] = clone({ key: t.key, deletedAt: t.deletedAt, record: t.record ?? null });
+      await area.set(items);
+    },
+    async removeTombstones(keys) {
+      if (keys.length) await area.remove(keys.map((k) => GONE + k));
+    },
+    // A named copy of the library, taken before something that rewrites all of it.
+    async putSnapshot(name, data) {
+      await area.set({ [SNAP + name]: clone(data) });
+    },
+    async removeSnapshot(name) {
+      await area.remove(SNAP + name);
+    },
+    async getSnapshot(name) {
+      const s = (await area.get(SNAP + name))[SNAP + name];
+      return s ? clone(s) : null;
+    },
+    // A random name for this install, made once. It labels this computer's visit counter.
+    async deviceId() {
+      if (deviceId) return deviceId;
+      const stored = (await this.getMeta()).deviceId;
+      if (stored) return (deviceId = stored);
+      const id = randomId();
+      await this.setMeta({ deviceId: id });
+      return (deviceId = id);
     },
     async getMeta() {
       const stored = (await area.get(META))[META] || {};

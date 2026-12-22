@@ -15,5 +15,5 @@ test("categories", () => {
 test("config", () => {
   assert.equal(PRODUCT_NAME, "Sheaf");
   assert.equal(PAGE_SIZE, 50);
-  assert.equal(SCHEMA_VERSION, 1);
+  assert.equal(SCHEMA_VERSION, 2);
 });

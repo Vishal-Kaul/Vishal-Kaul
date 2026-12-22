@@ -4,6 +4,7 @@ import { onTabUrl, onTabRemoved, seedState } from "../lib/visits.js";
 import { newRecord } from "../lib/records.js";
 import { normalizeUrl } from "../lib/url-key.js";
 import { rekey } from "../lib/rekey.js";
+import { migrate } from "../lib/migrate.js";
 import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
@@ -170,7 +171,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 const seed = () => serial(async () => writeState(seedState(await chrome.tabs.query({}))));
 // Records filed under an older form of the key move to today's (see lib/rekey.js).
 const rekeyStored = () => serial(() => rekey(store, Date.now()));
-const setup = () => { rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
+// Records saved by an earlier version are brought to today's shape first (see lib/migrate.js).
+const migrateStored = () => serial(() => migrate(store, Date.now()));
+const setup = () => { migrateStored().catch((e) => console.error(e)); rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
 // Pages already open at install have no key listener yet: give them one.
@@ -245,4 +248,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // Test hook only; reachable solely from the extension's own worker context.
-self.__sheaf = { saveActive, store, newRecord, icon, backupNow, rekeyStored };
+self.__sheaf = { saveActive, store, newRecord, icon, backupNow, rekeyStored, migrateStored };

@@ -2,6 +2,7 @@ import { normalizeUrl } from "./url-key.js";
 import { MAIN, SUBS, DEFAULT_SUB, isValid } from "./categories.js";
 import { categorizeUrlOnly } from "./categorize.js";
 import { parseCsv, detectUrlColumn, fixUrl } from "./csv.js";
+import { upgradeRecord, sumVisits, after, BASE } from "./records.js";
 
 const MAX_TS = 8.64e15;
 const MAX_NAME = 300;
@@ -34,11 +35,19 @@ export function normalizeIncoming(raw, now) {
   const visits = Number.isSafeInteger(v) && v >= 1 ? v : 1;
   const savedAt = ts(raw.savedAt, now);
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, MAX_NAME) : new URL(key).host;
-  return {
+  // A file from the future cannot outrank what the user does here from now on.
+  const stampOr = (v, fallback) => (typeof v === "number" && okTs(v) && v >= 0 ? Math.min(v, now) : fallback);
+  // A backup of today's shape carries per-device counts and edit stamps; older files
+  // and spreadsheets do not, and their one count goes into the shared counter.
+  return upgradeRecord({
     key, url, name, category, subcategory, categorySource, visits, savedAt,
     lastVisitedAt: ts(raw.lastVisitedAt, savedAt),
     updatedAt: ts(raw.updatedAt, now),
-  };
+    visitsBy: raw.visitsBy && typeof raw.visitsBy === "object" ? raw.visitsBy : { [BASE]: visits },
+    editedAt: stampOr(raw.editedAt, now),
+    nameEditedAt: stampOr(raw.nameEditedAt, 0),
+    categoryEditedAt: stampOr(raw.categoryEditedAt, 0),
+  });
 }
 
 // Both readers return { records, skipped }: skipped counts the entries that had
@@ -147,26 +156,44 @@ export function readImport(text, fileName = "", now = Date.now()) {
 export const recordsFromJson = (text, now) => readJson(text, now).records;
 export const recordsFromCsv = (text, now) => readCsv(text, now).records;
 
-const FIELDS = ["name", "visits", "savedAt", "lastVisitedAt", "category", "subcategory", "categorySource"];
+const FIELDS = ["name", "visits", "savedAt", "lastVisitedAt", "category", "subcategory", "categorySource", "editedAt"];
 
 // `edit` is what a spreadsheet row said in its own words (see readCsv); a backup file has none.
-export function mergeOne(cur, inc, now, edit) {
+export function mergeOne(current, incoming, now, edit) {
+  const cur = upgradeRecord(current);
+  const inc = upgradeRecord(incoming);
   const next = { ...cur };
-  if (edit?.name) next.name = edit.name;
+  if (edit?.name && edit.name !== cur.name) {
+    next.name = edit.name;
+    next.nameEditedAt = after(now, cur.nameEditedAt);
+  } else if (inc.nameEditedAt > cur.nameEditedAt) {
+    // a backup that holds a later rename than the one here
+    next.name = inc.name;
+    next.nameEditedAt = inc.nameEditedAt;
+  }
   if (edit?.category && (edit.category !== cur.category || edit.subcategory !== cur.subcategory)) {
     next.category = edit.category;
     next.subcategory = edit.subcategory;
     next.categorySource = "user";
-  }
-  next.visits = Math.max(cur.visits, inc.visits);
-  next.savedAt = Math.min(cur.savedAt, inc.savedAt);
-  // A date equal to the import time was filled in because the file had none: not news.
-  if (inc.lastVisitedAt !== now) next.lastVisitedAt = Math.max(cur.lastVisitedAt, inc.lastVisitedAt);
-  if (!edit?.category && inc.categorySource === "user" && cur.categorySource !== "user") {
+    next.categoryEditedAt = after(now, cur.categoryEditedAt);
+  } else if (!edit?.category && inc.categorySource === "user" && (cur.categorySource !== "user" || inc.categoryEditedAt > cur.categoryEditedAt)) {
     next.category = inc.category;
     next.subcategory = inc.subcategory;
     next.categorySource = "user";
+    next.categoryEditedAt = Math.max(cur.categoryEditedAt, inc.categoryEditedAt);
   }
+  // Counters kept per device take the larger of each, so the same backup twice adds nothing.
+  // Whatever the file's total still has over that goes into the shared counter.
+  const visitsBy = { ...cur.visitsBy };
+  for (const [id, n] of Object.entries(inc.visitsBy)) if (id !== BASE) visitsBy[id] = Math.max(visitsBy[id] || 0, n);
+  const short = inc.visits - sumVisits(visitsBy);
+  if (short > 0) visitsBy[BASE] = (visitsBy[BASE] || 0) + short;
+  next.visitsBy = Object.fromEntries(Object.keys(visitsBy).sort().map((id) => [id, visitsBy[id]]));
+  next.visits = sumVisits(visitsBy);
+  next.savedAt = Math.min(cur.savedAt, inc.savedAt);
+  // A date equal to the import time was filled in because the file had none: not news.
+  if (inc.lastVisitedAt !== now) next.lastVisitedAt = Math.max(cur.lastVisitedAt, inc.lastVisitedAt);
+  next.editedAt = Math.max(cur.editedAt, next.nameEditedAt, next.categoryEditedAt);
   if (FIELDS.some((f) => next[f] !== cur[f])) next.updatedAt = now;
   return { next, changed: next.updatedAt !== cur.updatedAt };
 }

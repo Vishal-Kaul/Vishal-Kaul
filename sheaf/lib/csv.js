@@ -1,4 +1,5 @@
 import { isSaveable } from "./url-key.js";
+import { SCHEMA_VERSION } from "./config.js";
 
 export const CSV_HEADER = "name,url,category,subcategory,visits,saved_at,category_source,last_visited_at,updated_at";
 
@@ -22,7 +23,7 @@ export function toCsv(records) {
 }
 
 export function toJson(records, now) {
-  return JSON.stringify({ schemaVersion: 1, exportedAt: new Date(now).toISOString(), records }, null, 2);
+  return JSON.stringify({ schemaVersion: SCHEMA_VERSION, exportedAt: new Date(now).toISOString(), records }, null, 2);
 }
 
 // Spreadsheets save with a comma, a semicolon (many European locales) or a tab.
