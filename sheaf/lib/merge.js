@@ -82,7 +82,7 @@ const unguard = (c) => (typeof c === "string" ? c.replace(/^'(?=[=+\-@])/, "") :
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 // Accepts "Product" + "Design tool", any letter case, or one cell holding "Product · Design tool".
-function sheetCategory(category, subcategory) {
+export function sheetCategory(category, subcategory) {
   let main = String(category ?? "").trim();
   let sub = String(subcategory ?? "").trim();
   if (!sub && main.includes("·")) [main, sub] = main.split("·").map((p) => p.trim());
