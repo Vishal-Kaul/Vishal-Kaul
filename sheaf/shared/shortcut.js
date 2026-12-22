@@ -43,3 +43,11 @@ export async function getShortcut(commands = globalThis.chrome?.commands, nav = 
 export function openShortcutSettings() {
   return chrome.tabs.create({ url: SHORTCUTS_URL });
 }
+
+// Chrome gives an extension no way to assign its own shortcut: it only honours the
+// suggested key at first install, and skips it when another extension or the system
+// holds that key. True when a fresh install was left without one.
+export async function needsShortcutSetup(details, commands = globalThis.chrome?.commands) {
+  if (details?.reason !== "install") return false;
+  return (await getShortcut(commands, {})) === null;
+}

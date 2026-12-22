@@ -44,3 +44,13 @@ test("getShortcut reads the save-and-close command and never throws", async () =
 test("the settings address is Chrome's shortcut page", () => {
   assert.equal(SHORTCUTS_URL, "chrome://extensions/shortcuts");
 });
+
+test("needsShortcutSetup: only a fresh install with no key assigned", async () => {
+  const { needsShortcutSetup } = await import("../shared/shortcut.js");
+  const none = { getAll: async () => [{ name: "save-and-close", shortcut: "" }] };
+  const set = { getAll: async () => [{ name: "save-and-close", shortcut: "Alt+Shift+S" }] };
+  assert.equal(await needsShortcutSetup({ reason: "install" }, none), true);
+  assert.equal(await needsShortcutSetup({ reason: "install" }, set), false);
+  assert.equal(await needsShortcutSetup({ reason: "update" }, none), false);
+  assert.equal(await needsShortcutSetup({ reason: "chrome_update" }, none), false);
+});

@@ -7,6 +7,7 @@ import { rekey } from "../lib/rekey.js";
 import { readPage } from "../content/read-page.js";
 import { readWithTimeout, signalsFor, closeSavedTab } from "../lib/save-tab.js";
 import * as icon from "./icon.js";
+import { needsShortcutSetup } from "../shared/shortcut.js";
 import { refineWithAi } from "./ai-bridge.js";
 import { runBackup, ensureAlarm, firstBackupDue, BACKUP_ALARM, FIRST_BACKUP_ALARM } from "./backup.js";
 
@@ -150,6 +151,11 @@ const rekeyStored = () => serial(() => rekey(store, Date.now()));
 const setup = () => { rekeyStored().catch((e) => console.error(e)); seed(); ensureAlarm(chrome.alarms, store).catch((e) => console.error(e)); };
 chrome.runtime.onStartup.addListener(setup);
 chrome.runtime.onInstalled.addListener(setup);
+// A fresh install that Chrome left without a shortcut opens the library once, where
+// the "Set a shortcut" link is; with the key assigned, nothing opens.
+chrome.runtime.onInstalled.addListener(async (details) => {
+  if (await needsShortcutSetup(details)) chrome.tabs.create({ url: chrome.runtime.getURL("library/library.html") });
+});
 
 // Not in the serial queue: a backup waits for its download to finish, and a save
 // must never wait behind that. One backup at a time.
