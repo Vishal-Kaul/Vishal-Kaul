@@ -1,0 +1,627 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { SYNC_ALARM, SYNC_SOON_ALARM, SNAPSHOT_BEFORE_SYNC } from "../sync/engine.js";
+import { fromSheet, toSheet, LIBRARY_HEADER } from "../lib/sheet-rows.js";
+import { normalizeState } from "../lib/sync-merge.js";
+import { normalizeUrl } from "../lib/url-key.js";
+import { PRODUCT_NAME } from "../lib/config.js";
+import { createFakeGoogle } from "./fake-google.js";
+import { makeClock, makeDevice } from "./sync-device.js";
+
+const TITLE = `${PRODUCT_NAME} library`;
+const MIN = 60000;
+const url = (i) => `https://example.com/page-${i}`;
+const key = (i) => normalizeUrl(url(i));
+
+function world() {
+  const clock = makeClock();
+  const fake = createFakeGoogle({ now: clock.now });
+  return { clock, fake, device: (opts) => makeDevice(fake, clock, opts) };
+}
+// Connects and waits for the first sync that connecting starts.
+async function connect(dev) {
+  const r = await dev.sync.connect();
+  assert.equal(r.ok, true);
+  await dev.sync.settled();
+  return r;
+}
+const theSheet = (fake) => { const all = fake.sheets(TITLE).filter((f) => !f.trashed); assert.equal(all.length, 1); return all[0]; };
+const inSheet = (fake, clock) => {
+  const f = theSheet(fake);
+  const read = fromSheet({ library: fake.shown(f.id, "Library"), sync: fake.shown(f.id, "Sync") }, clock.now());
+  return normalizeState({ records: read.records, tombstones: read.tombstones });
+};
+const writes = (fake) => fake.state.calls.filter((c) => /values:batchUpdate|:append|batchClear/.test(c)).length;
+
+// ---- the first computer ----
+
+test("connecting makes the sheet and fills it with the library, readable as Site, Link, Category, Visits, Saved", async () => {
+  const { clock, fake, device } = world();
+  const a = device();
+  await a.save(url(1), "First page");
+  await a.save(url(2), "Second page");
+  await a.visit(url(1));
+  const r = await a.sync.connect();
+  assert.equal(r.ok, true);
+  assert.equal(r.connected, true);
+  assert.equal(r.email, "ada@example.com");
+  assert.equal(r.state, "syncing");
+  await a.sync.settled();
+
+  const f = theSheet(fake);
+  const rows = fake.shown(f.id, "Library");
+  assert.deepEqual(rows[0], LIBRARY_HEADER);
+  assert.deepEqual(rows[1].slice(0, 5), ["Second page", url(2), "Other · Resource", "1", "2026-12-01"]);
+  assert.deepEqual(rows[2].slice(0, 5), ["First page", url(1), "Other · Resource", "2", "2026-12-01"]);
+  const s = await a.sync.status();
+  assert.deepEqual([s.connected, s.email, s.state, s.error, s.lastSyncAt, s.sheetId, s.sheetUrl], [true, "ada@example.com", "idle", "", clock.now(), f.id, `https://docs.google.com/spreadsheets/d/${f.id}/edit`]);
+  assert.deepEqual(a.alarms.list.get(SYNC_ALARM).periodInMinutes, 20);
+});
+
+test("before connecting, nothing is scheduled and nothing is sent", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  assert.deepEqual(a.timers, []);
+  assert.equal(a.alarms.list.size, 0);
+  const s = await a.sync.syncNow();
+  assert.deepEqual([s.connected, s.state, s.email, s.sheetUrl, s.lastSyncAt], [false, "idle", null, null, null]);
+  await a.sync.start();
+  assert.deepEqual(fake.state.calls, []);
+  assert.equal(fake.state.windows, 0);
+});
+
+test("a sync with nothing new reads the sheet and writes nothing", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const before = writes(fake);
+  fake.state.calls.length = 0;
+  await a.syncNow();
+  assert.equal(writes(fake), 0);
+  assert.equal(fake.state.calls.length, 2, "one check that the sheet is still there, one read");
+  assert.ok(before >= 1);
+});
+
+// ---- the second computer ----
+
+test("a second computer that connects receives everything and loses nothing it had", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  for (let i = 1; i <= 5; i++) await a.save(url(i), `From A ${i}`);
+  await a.edit(url(1), { name: "Renamed on A" });
+  await connect(a);
+
+  const b = device();
+  await b.save(url(5), "Also on B"); // the same page saved on both
+  await b.save(url(6), "Only on B");
+  await b.visit(url(6));
+  await connect(b);
+
+  assert.equal(fake.sheets(TITLE).length, 1, "B found A's sheet rather than making its own");
+  assert.deepEqual(await b.keys(), [1, 2, 3, 4, 5, 6].map(key));
+  const onB = Object.fromEntries((await b.store.all()).map((r) => [r.key, r]));
+  assert.equal(onB[key(1)].name, "Renamed on A");
+  assert.equal(onB[key(6)].visits, 2);
+  assert.equal(onB[key(5)].visits, 2, "one save on each computer");
+  // A hears of B's page at its next sync, and all three copies agree
+  await a.syncNow();
+  assert.deepEqual(await a.state(), await b.state());
+  assert.deepEqual(inSheet(fake, clock), await a.state());
+});
+
+test("the library as it was is kept before the first merge, once, and not overwritten by a second try", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  assert.equal(await a.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), null, "a new empty sheet changes nothing here: no copy needed");
+
+  let backups = 0;
+  const b = device({ backup: async () => { backups++; } });
+  await b.save(url(2), "B's own");
+  // the first try reaches the merge, then the push fails
+  fake.failNext(500, { times: 10, match: "values:batchUpdate" });
+  await connect(b);
+  assert.equal((await b.sync.status()).state, "error");
+  const snap = await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC);
+  assert.deepEqual(snap.records.map((r) => r.key), [key(2)]);
+  assert.equal(snap.sheetId, theSheet(fake).id);
+  assert.equal(backups, 1);
+  assert.equal((await b.store.all()).length, 2);
+  // the second try succeeds; the copy is still the library from before the first merge
+  fake.state.failures.length = 0;
+  await b.syncNow();
+  assert.equal((await b.sync.status()).state, "idle");
+  assert.deepEqual(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), snap);
+  assert.equal(backups, 1, "the first merge with this sheet happened once");
+});
+
+test("the copy kept before the first merge is dropped after 30 days", async () => {
+  const { clock, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const b = device();
+  await b.save(url(2));
+  await connect(b);
+  assert.ok(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC));
+  clock.tick(31 * 86400000);
+  await b.syncNow();
+  assert.equal(await b.store.getSnapshot(SNAPSHOT_BEFORE_SYNC), null);
+  assert.equal((await b.store.all()).length, 2);
+});
+
+// ---- two computers keep in step ----
+
+test("both computers visit the same page: the counts add up", async () => {
+  const { device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const b = device();
+  await connect(b);
+  await a.visit(url(1));
+  await a.visit(url(1));
+  await b.visit(url(1));
+  await b.syncNow();
+  await a.syncNow();
+  await b.syncNow();
+  for (const d of [a, b]) assert.equal((await d.store.get(key(1))).visits, 4);
+});
+
+test("a delete on one computer removes the page on the other, and the sheet keeps the tombstone", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await a.save(url(2));
+  await connect(a);
+  const b = device();
+  await connect(b);
+  await a.remove(url(1));
+  await a.syncNow();
+  await b.syncNow();
+  assert.deepEqual(await b.keys(), [key(2)]);
+  assert.deepEqual((await b.store.tombstones()).map((t) => t.key), [key(1)]);
+  assert.deepEqual(inSheet(fake, clock).tombstones.map((t) => t.key), [key(1)]);
+  assert.equal(fake.shown(theSheet(fake).id, "Library").length, 2, "the row is gone from the sheet, not left behind");
+});
+
+test("a row deleted from the sheet by hand deletes nothing; the row comes back", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await a.save(url(2));
+  await connect(a);
+  const b = device();
+  await connect(b);
+  const f = theSheet(fake);
+  fake.rows(f.id, "Library").splice(1, 1); // the user deletes a row in the Sheets app
+  assert.equal(fake.shown(f.id, "Library").length, 2);
+  await b.syncNow();
+  await a.syncNow();
+  assert.equal((await a.keys()).length, 2);
+  assert.equal((await b.keys()).length, 2);
+  assert.equal(fake.shown(f.id, "Library").length, 3);
+  // and a sheet emptied completely is filled again
+  fake.rows(f.id, "Library").length = 0;
+  fake.rows(f.id, "Sync").length = 0;
+  await a.syncNow();
+  assert.equal((await a.keys()).length, 2);
+  assert.equal(fake.shown(f.id, "Library").length, 3);
+});
+
+test("a category changed by hand in the sheet arrives on the computers", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1), "A page");
+  await connect(a);
+  const b = device();
+  await connect(b);
+  const f = theSheet(fake);
+  const row = fake.rows(f.id, "Library")[1];
+  assert.equal(row[2], "Other · Resource");
+  row[2] = "Blog · Design"; // typed in the Sheets app on a phone
+  row[0] = "Named on the phone";
+  await a.syncNow();
+  const onA = await a.store.get(key(1));
+  assert.deepEqual([onA.name, onA.category, onA.subcategory, onA.categorySource], ["Named on the phone", "Blog", "Design", "user"]);
+  await b.syncNow();
+  const onB = await b.store.get(key(1));
+  assert.deepEqual([onB.name, onB.category, onB.subcategory, onB.categorySource], ["Named on the phone", "Blog", "Design", "user"]);
+  assert.deepEqual(await a.state(), await b.state());
+});
+
+test("a link pasted into a new row of the sheet becomes a saved page", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  fake.rows(theSheet(fake).id, "Library").push(["", "https://example.org/pasted"]);
+  await a.syncNow();
+  assert.ok(await a.store.get("https://example.org/pasted"));
+});
+
+// Interleaved saves, visits, edits, deletes and syncs on two computers, from a seed.
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const CATS = [["Blog", "Design"], ["Product", "Productivity"], ["Other", "Resource"]];
+
+test("two computers sharing one sheet end up the same, whatever order things happen in", async () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const rand = rng(seed);
+    const pick = (n) => Math.floor(rand() * n);
+    const { fake, clock, device } = world();
+    const a = device();
+    const b = device();
+    const everSaved = new Set();
+    const everDeleted = new Set();
+    // sometimes B connects late, with a library of its own
+    await connect(a);
+    let bConnected = seed % 3 !== 0;
+    if (bConnected) await connect(b);
+    for (let step = 0; step < 40; step++) {
+      const d = pick(2) ? a : b;
+      const i = pick(6);
+      const op = pick(10);
+      if (op <= 2) { await d.save(url(i), `Title ${seed}.${step}`); everSaved.add(key(i)); }
+      else if (op <= 4) await d.visit(url(i));
+      else if (op === 5) await d.edit(url(i), { name: `Name ${seed}.${step}` });
+      else if (op === 6) { const [category, subcategory] = CATS[pick(3)]; await d.edit(url(i), { category, subcategory }); }
+      else if (op === 7) { if (await d.store.get(key(i))) everDeleted.add(key(i)); await d.remove(url(i)); }
+      else if (d === b && !bConnected) { await connect(b); bConnected = true; }
+      else await d.syncNow();
+      if (pick(4) === 0) clock.tick(pick(3) * MIN);
+    }
+    if (!bConnected) await connect(b);
+    for (let round = 0; round < 3; round++) { await a.syncNow(); await b.syncNow(); }
+    const [sa, sb] = [await a.state(), await b.state()];
+    assert.deepEqual(sa, sb, `seed ${seed}: the two computers differ`);
+    assert.deepEqual(inSheet(fake, clock), sa, `seed ${seed}: the sheet differs from the computers`);
+    // nothing vanished: every page ever saved is still there, or was deleted by the user
+    const live = new Set(sa.records.map((r) => r.key));
+    const gone = new Set(sa.tombstones.map((t) => t.key));
+    for (const k of everSaved) assert.ok(live.has(k) || (gone.has(k) && everDeleted.has(k)), `seed ${seed}: ${k} was lost`);
+    for (const r of sa.records) assert.equal(r.visits, Object.values(r.visitsBy).reduce((x, y) => x + y, 0));
+    // and a further sync changes nothing anywhere
+    const before = writes(fake);
+    await a.syncNow();
+    await b.syncNow();
+    assert.equal(writes(fake), before, `seed ${seed}: a sync with nothing new wrote to the sheet`);
+    assert.equal(fake.sheets(TITLE).length, 1);
+  }
+});
+
+// ---- a save is never held up, and never lost ----
+
+// A transport that lets a test do something while one request is on its way to Google.
+function intercept(fake, match, during) {
+  let used = false;
+  return {
+    identity: fake.transport.identity,
+    fetch: async (u, init) => {
+      if (!used && String(u).includes(match)) { used = true; await during(); }
+      return fake.transport.fetch(u, init);
+    },
+  };
+}
+
+test("a save that lands while the sheet is being read is kept, and reaches the sheet", async () => {
+  const { fake, clock } = world();
+  const net = { identity: fake.transport.identity, fetch: fake.transport.fetch };
+  const a = makeDevice(fake, clock, { net });
+  await a.save(url(1));
+  await connect(a);
+  const b = makeDevice(fake, clock);
+  await b.save(url(2));
+  await connect(b);
+  net.fetch = intercept(fake, "values:batchGet", async () => { await a.save(url(9), "Saved mid-sync"); }).fetch;
+  await a.syncNow();
+  assert.deepEqual(await a.keys(), [1, 2, 9].map(key), "the save made during the read is there, and so is B's page");
+  assert.ok(inSheet(fake, clock).records.some((r) => r.key === key(9)), "and it went up with the same sync");
+});
+
+test("a save that lands while the sheet is being written goes up with the next sync, by itself", async () => {
+  const { fake, clock } = world();
+  const net = { identity: fake.transport.identity, fetch: fake.transport.fetch };
+  const a = makeDevice(fake, clock, { net });
+  await a.save(url(1));
+  await connect(a);
+  await a.save(url(2));
+  net.fetch = intercept(fake, "values:batchUpdate", async () => { await a.save(url(3), "Saved during the write"); }).fetch;
+  await a.syncNow();
+  assert.deepEqual(await a.keys(), [1, 2, 3].map(key));
+  assert.equal(inSheet(fake, clock).records.length, 2, "the write was already on its way");
+  assert.ok(a.timers.some(Boolean), "a follow-up sync is waiting");
+  await a.fireTimers();
+  assert.equal(inSheet(fake, clock).records.length, 3);
+});
+
+test("saving does not wait for Google: with a request hanging, a save still finishes", async () => {
+  const { fake, clock } = world();
+  let release;
+  const hang = new Promise((r) => { release = r; });
+  const net = { identity: fake.transport.identity, fetch: fake.transport.fetch };
+  const a = makeDevice(fake, clock, { net });
+  await a.save(url(1));
+  await connect(a);
+  net.fetch = async (u, init) => { await hang; return fake.transport.fetch(u, init); };
+  const syncing = a.syncNow();
+  const saved = await a.save(url(2)); // would never resolve if it waited behind the sync
+  assert.equal(saved.status, "saved");
+  assert.equal((await a.sync.status()).state, "syncing");
+  release();
+  await syncing;
+  await a.sync.settled();
+});
+
+test("two triggers at once make one sync, not two", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  fake.state.calls.length = 0;
+  const [x, y] = [a.sync.syncNow(), a.sync.syncNow()];
+  assert.equal(x, y);
+  await x;
+  assert.equal(fake.state.calls.filter((c) => c.includes("batchGet")).length, 1);
+});
+
+// ---- triggers ----
+
+test("a local change syncs a few seconds later; the sync's own writes do not start another", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  const b = device();
+  await connect(b);
+  await a.save(url(1));
+  await a.visit(url(1));
+  assert.equal(a.timers.filter(Boolean).length, 1, "two changes, one timer");
+  assert.equal(a.timers.find(Boolean).ms, 8000);
+  assert.ok(a.alarms.list.has(SYNC_SOON_ALARM), "an alarm stands by in case the worker sleeps first");
+  await a.fireTimers();
+  assert.equal(inSheet(fake, clock).records.length, 1);
+
+  // on B the page arrives by sync; its storage change is noticed, and found to be nothing new
+  await b.syncNow();
+  await b.sync.noteLocalChange();
+  fake.state.calls.length = 0;
+  await b.fireTimers();
+  assert.deepEqual(fake.state.calls, []);
+  assert.equal(b.alarms.list.has(SYNC_SOON_ALARM), false);
+});
+
+test("the timer alarm and browser start each run a sync", async () => {
+  const { fake, device } = world();
+  const a = device();
+  await connect(a);
+  fake.state.calls.length = 0;
+  await a.sync.onAlarm(SYNC_ALARM);
+  assert.equal(fake.state.calls.filter((c) => c.includes("batchGet")).length, 1);
+  await a.sync.start();
+  await a.sync.settled();
+  assert.equal(fake.state.calls.filter((c) => c.includes("batchGet")).length, 2);
+  assert.equal(a.sync.onAlarm("weekly-backup"), null);
+});
+
+// ---- when things go wrong ----
+
+test("offline: the save works, the status says offline, and it catches up later", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  fake.state.offline = true;
+  assert.equal((await a.save(url(1))).status, "saved");
+  await a.fireTimers();
+  let s = await a.sync.status();
+  assert.deepEqual([s.connected, s.state, s.error], [true, "offline", "offline"]);
+  assert.equal(a.alarms.list.get(SYNC_SOON_ALARM).delayInMinutes, 1, "it will try again by itself");
+  fake.state.offline = false;
+  await a.sync.onAlarm(SYNC_SOON_ALARM);
+  await a.sync.settled();
+  s = await a.sync.status();
+  assert.deepEqual([s.state, s.error], ["idle", ""]);
+  assert.equal(inSheet(fake, clock).records.length, 1);
+});
+
+test("an expired sign-in is renewed without the user when Google allows it", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  clock.tick(90 * MIN);
+  await a.save(url(1));
+  const s = await a.syncNow();
+  assert.equal(s.state, "idle");
+  assert.equal(fake.state.windows, 1);
+  assert.equal(inSheet(fake, clock).records.length, 1);
+});
+
+test("an expired sign-in that cannot be renewed: 'needs-reconnect', no window, nothing lost, and reconnecting catches up", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  clock.tick(90 * MIN);
+  fake.state.silentWorks = false;
+  await a.save(url(1));
+  a.alarms.list.delete(SYNC_SOON_ALARM);
+  let s = await a.syncNow();
+  assert.deepEqual([s.connected, s.state, s.error], [true, "needs-reconnect", "auth"]);
+  assert.equal(fake.state.windows, 1);
+  assert.equal((await a.keys()).length, 1);
+  assert.equal(a.alarms.list.has(SYNC_SOON_ALARM), false, "no point retrying until the user reconnects");
+  s = await a.sync.connect();
+  assert.equal(s.ok, true);
+  await a.sync.settled();
+  assert.equal((await a.sync.status()).state, "idle");
+  assert.equal(fake.state.windows, 2);
+  assert.equal(inSheet(fake, clock).records.length, 1);
+});
+
+test("429 then success: the sync goes through", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  await a.save(url(1));
+  fake.failNext(429, { match: "values:batchUpdate" });
+  const s = await a.syncNow();
+  assert.equal(s.state, "idle");
+  assert.deepEqual(a.slept, [1000]);
+  assert.equal(inSheet(fake, clock).records.length, 1);
+});
+
+test("Google busy for longer: the sync backs off and tries later, a little later each time", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await connect(a);
+  await a.save(url(1));
+  fake.failNext(503, { times: 100 });
+  let s = await a.syncNow();
+  assert.deepEqual([s.state, s.error], ["error", "busy"]);
+  assert.equal(a.alarms.list.get(SYNC_SOON_ALARM).delayInMinutes, 1);
+  await a.sync.onAlarm(SYNC_SOON_ALARM);
+  await a.sync.settled();
+  assert.equal(a.alarms.list.get(SYNC_SOON_ALARM).delayInMinutes, 2);
+  fake.state.failures.length = 0;
+  await a.sync.onAlarm(SYNC_SOON_ALARM);
+  await a.sync.settled();
+  s = await a.sync.status();
+  assert.equal(s.state, "idle");
+  assert.equal(inSheet(fake, clock).records.length, 1);
+});
+
+test("the user deletes or bins the sheet: a fresh one is made and the library put back, nothing is deleted here", async () => {
+  for (const how of ["remove", "trash"]) {
+    const { fake, clock, device } = world();
+    const a = device();
+    await a.save(url(1));
+    await a.save(url(2));
+    await connect(a);
+    const b = device();
+    await connect(b);
+    const old = theSheet(fake).id;
+    fake[how](old);
+    await a.save(url(3));
+    const s = await a.syncNow();
+    assert.equal(s.state, "idle", how);
+    assert.notEqual(s.sheetId, old);
+    assert.deepEqual(await a.keys(), [1, 2, 3].map(key), how);
+    assert.equal(inSheet(fake, clock).records.length, 3, how);
+    // the other computer moves to the same new sheet rather than making a third
+    const sb = await b.syncNow();
+    assert.equal(sb.sheetId, s.sheetId, how);
+    assert.deepEqual(await b.keys(), [1, 2, 3].map(key), how);
+    assert.equal(fake.sheets(TITLE).filter((f) => !f.trashed).length, 1, how);
+  }
+});
+
+test("two sheets with the library's name: both computers use the oldest and keep working", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  const b = device();
+  await a.save(url(1));
+  await b.save(url(2));
+  // each made its own before seeing the other's (connected in the same moment)
+  const older = fake.addSheet(TITLE, { Library: toSheet({ records: await a.store.all(), tombstones: [] }).library, Sync: [] }, "2026-11-01T00:00:00.000Z");
+  fake.addSheet(TITLE, { Library: toSheet({ records: await b.store.all(), tombstones: [] }).library, Sync: [] }, "2026-11-02T00:00:00.000Z");
+  await connect(a);
+  await connect(b);
+  await a.syncNow();
+  assert.equal((await a.sync.status()).sheetId, older);
+  assert.equal((await b.sync.status()).sheetId, older);
+  assert.deepEqual(await a.keys(), [key(1), key(2)]);
+  assert.deepEqual(await a.state(), await b.state());
+  void clock;
+});
+
+test("a merge that would remove most of the library waits for a yes", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  for (let i = 0; i < 30; i++) await a.save(url(i));
+  await connect(a);
+  const b = device();
+  await connect(b);
+  for (let i = 0; i < 20; i++) await a.remove(url(i));
+  await a.syncNow();
+  let s = await b.syncNow();
+  assert.equal(s.state, "error");
+  assert.match(s.error, /^paused: this would remove 20 of 30 pages/);
+  assert.deepEqual(s.paused, { removed: 20, total: 30 });
+  assert.equal((await b.keys()).length, 30, "nothing removed yet");
+  s = await b.sync.handleMessage({ type: "sync-now", force: true });
+  assert.equal(s.state, "idle");
+  assert.equal(s.paused, null);
+  assert.equal((await b.keys()).length, 10);
+  void fake; void clock;
+});
+
+// ---- disconnecting ----
+
+test("disconnect leaves the library and the sheet as they are and stops syncing", async () => {
+  const { fake, clock, device } = world();
+  const a = device();
+  await a.save(url(1));
+  await connect(a);
+  const rows = fake.shown(theSheet(fake).id, "Library");
+  const s = await a.sync.disconnect();
+  assert.deepEqual(s, { connected: false, email: null, sheetId: null, sheetUrl: null, lastSyncAt: null, state: "idle", error: "", paused: null });
+  assert.equal(a.alarms.list.size, 0);
+  assert.equal((await a.keys()).length, 1);
+  assert.deepEqual(fake.shown(theSheet(fake).id, "Library"), rows);
+  fake.state.calls.length = 0;
+  await a.save(url(2));
+  await a.fireTimers();
+  await a.sync.onAlarm(SYNC_ALARM);
+  assert.deepEqual(fake.state.calls, []);
+  void clock;
+});
+
+test("disconnecting in the middle of a sync stops it before it writes anything more", async () => {
+  const { fake, clock } = world();
+  const net = { identity: fake.transport.identity, fetch: fake.transport.fetch };
+  const a = makeDevice(fake, clock, { net });
+  await a.save(url(1));
+  await connect(a);
+  const b = makeDevice(fake, clock);
+  await b.save(url(2));
+  await connect(b);
+  let done;
+  net.fetch = intercept(fake, "values:batchGet", async () => { done = a.sync.disconnect(); await done; }).fetch;
+  await a.syncNow();
+  await done;
+  assert.deepEqual(await a.keys(), [key(1)], "B's page was not merged in after the disconnect");
+  const meta = await a.store.getMeta();
+  assert.equal(meta.syncEmail ?? null, null);
+  assert.equal(meta.lastSyncAt ?? null, null);
+  assert.equal(meta.spreadsheetId ?? null, null);
+});
+
+// ---- the message API ----
+
+test("the four messages answer with the status; anything else is not for the sync", async () => {
+  const { device } = world();
+  const a = device();
+  await a.save(url(1));
+  assert.equal(a.sync.handleMessage({ type: "save-active" }), null);
+  assert.equal((await a.sync.handleMessage({ type: "sync-status" })).connected, false);
+  const c = await a.sync.handleMessage({ type: "sync-connect" });
+  assert.deepEqual([c.ok, c.connected, c.email, c.state], [true, true, "ada@example.com", "syncing"]);
+  await a.sync.settled();
+  const n = await a.sync.handleMessage({ type: "sync-now" });
+  assert.deepEqual([n.connected, n.state, n.error], [true, "idle", ""]);
+  assert.ok(a.notes.some((s) => s.state === "syncing") && a.notes.at(-1).state === "idle", "pages are told when a sync starts and ends");
+  const d = await a.sync.handleMessage({ type: "sync-disconnect" });
+  assert.equal(d.connected, false);
+});
+
+test("a cancelled sign-in answers ok: false and stays disconnected", async () => {
+  const { fake, device } = world();
+  const a = device();
+  fake.state.userCancels = true;
+  const c = await a.sync.handleMessage({ type: "sync-connect" });
+  assert.deepEqual([c.ok, c.error, c.connected, c.state], [false, "cancelled", false, "idle"]);
+  assert.deepEqual(fake.state.calls, []);
+});
