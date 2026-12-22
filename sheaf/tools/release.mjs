@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXCLUDE = new Set(["test", "tools", "dist", "node_modules", "package.json", "package-lock.json", ".gitignore"]);
 
+// The Google connection test page is a developer's tool: opened, it signs in and makes a
+// sheet of its own in the user's Drive.
+const EXCLUDE_PATHS = new Set(["sync/test.html", "sync/test.js"]);
+
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -30,6 +34,7 @@ export function listFiles(dir, rel = "") {
     if (!rel && EXCLUDE.has(name)) continue;
     const full = path.join(dir, name);
     const r = rel ? `${rel}/${name}` : name;
+    if (EXCLUDE_PATHS.has(r)) continue;
     if (fs.statSync(full).isDirectory()) out.push(...listFiles(full, r));
     else out.push(r);
   }
