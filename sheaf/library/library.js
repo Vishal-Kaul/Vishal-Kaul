@@ -379,7 +379,7 @@ function renderSync() {
     // During the first sync the sheet's link is not there yet: wait for it.
     const first = syncStatus?.connected && syncStatus.state === "syncing" && !syncStatus.lastSyncAt;
     const next = (had && links.querySelector(`#${had}`)) || (first ? null : parts[0]);
-    next?.focus();
+    next?.focus({ preventScroll: true }); // the page stays where the reader has it
     syncFocus = !next;
   }
 }

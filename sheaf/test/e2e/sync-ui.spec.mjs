@@ -300,6 +300,13 @@ test("a merge that would remove most of the library waits, and says so", async (
   await syncNow();
   await waitLine(page, /^Sync paused · it would remove 12 of 14 sites · Go ahead · Disconnect$/);
   assert.equal(await page.locator(".row.body").count(), 14);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await sideways(page), 0, `paused at ${width}`);
+    const ends = await page.evaluate(() => [...document.querySelectorAll("#sync-status, #sync button")].map((n) => n.getBoundingClientRect().right));
+    assert.ok(ends.every((right) => right <= width), `paused at ${width}: nothing cut off`);
+    if (SHOTS) await page.locator("#settings").screenshot({ path: path.join(SHOTS, `${width}-paused-footer.png`) });
+  }
   await page.locator("#sync button", { hasText: "Go ahead" }).click();
   await waitLine(page, /^Synced with Google · just now/);
   await page.waitForFunction(() => document.querySelectorAll(".row.body").length === 2);
@@ -403,6 +410,41 @@ test("every state at 1440 and 390 px: nothing else moves, no sideways scroll, re
       await STATES[name].leave(page);
       await check("synced");
     }
+    await page.close();
+  }
+});
+
+test("in a narrow window with the smarter-sorting offer up, the footer's arrows stay put while the line changes and wraps", async () => {
+  await reset();
+  await seed(60);
+  const SHOWN = ["#backup-toggle", "#ai-prompt", "#range-bottom", "#prev-bottom", "#next-bottom", "#table"];
+  for (const width of [1000, 800, 740]) {
+    await w(async () => { await self.__sheaf.sync.disconnect(); });
+    const page = await env.context.newPage();
+    await page.addInitScript(() => { window.LanguageModel = { availability: async () => "downloadable" }; });
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`chrome-extension://${env.extensionId}/library/library.html`);
+    await page.waitForSelector("[data-ready]");
+    await page.waitForSelector("#ai-prompt:not([hidden])");
+    await page.evaluate(() => document.fonts.ready);
+    await arm(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // places on the page, wherever it is scrolled to
+    const doc = async () => { const top = await page.evaluate(() => scrollY); return (await boxes(page, SHOWN)).map(([sel, x, y, bw, bh]) => [sel, x, Math.round((y + top) * 100) / 100, bw, bh]); };
+    const first = await doc();
+    assert.equal(first.length, SHOWN.length);
+    await connect(page);
+    assert.deepEqual(await doc(), first, `synced at ${width}`);
+    await STATES.offline.go(page);
+    await waitLine(page, STATES.offline.want);
+    assert.deepEqual(await doc(), first, `offline at ${width}`);
+    await w(() => { self.__fake.state.offline = false; });
+    await STATES.reconnect.go(page);
+    await waitLine(page, STATES.reconnect.want);
+    assert.deepEqual(await doc(), first, `reconnect at ${width}`);
+    assert.equal(await sideways(page), 0);
+    if (SHOTS) await page.locator("#settings").screenshot({ path: path.join(SHOTS, `${width}-with-offer-footer.png`) });
+    await w(() => { self.__fake.state.offline = false; self.__fake.state.silentWorks = true; });
     await page.close();
   }
 });

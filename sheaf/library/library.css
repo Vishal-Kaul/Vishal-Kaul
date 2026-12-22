@@ -259,7 +259,10 @@ main:has(.tab.active:first-child) #table { border-top-left-radius: 0; }
 /* The left side takes the room and wraps inside itself; the arrows on the right are pinned
    to the first line. The Google line comes last, so when its text changes length it is
    the only thing that can move. */
-#settings .left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 24px; flex: 1 1 0; min-width: 0; min-height: 28px; align-self: flex-start; }
+#settings .left {
+  display: flex; align-items: center; align-content: flex-start; flex-wrap: wrap; gap: 6px 24px;
+  flex: 1 1 0; min-width: 0; padding-block: 6px; align-self: flex-start;
+}
 #settings .right { display: flex; align-items: center; gap: 16px; margin-left: auto; align-self: flex-start; }
 #sync { display: inline-flex; align-items: center; white-space: nowrap; }
 #sync-line, #sync-links { display: inline-flex; align-items: center; }
