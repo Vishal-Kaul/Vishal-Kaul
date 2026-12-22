@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Google connection test</title>
+<link rel="stylesheet" href="../shared/fonts.css">
+<link rel="stylesheet" href="../shared/tokens.css">
+<style>
+  body { margin: 48px auto; max-width: 640px; padding: 0 16px; background: var(--color-paper, #F3F0E8); color: var(--color-ink, #1C1B18); font: 15px/24px "Instrument Sans", system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  button { font: inherit; padding: 8px 16px; border: 1px solid #1C1B18; border-radius: 8px; background: #1C1B18; color: #FBFAF6; cursor: pointer; }
+  ol { padding-left: 20px; } li { margin: 6px 0; } .ok { color: #1F6247; } .bad { color: #A3301B; }
+  code { font: 13px "DM Mono", ui-monospace, monospace; word-break: break-all; }
+</style>
+<h1>Google connection test</h1>
+<p>This checks that the extension can sign in to Google, create one sheet in your Drive, write to it and find it again. It touches no other file.</p>
+<p>Redirect address to register with Google: <code id="redirect"></code></p>
+<p><button id="run">Run the test</button></p>
+<ol id="log"></ol>
+<script type="module" src="test.js"></script>

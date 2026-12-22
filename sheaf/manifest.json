@@ -3,6 +3,7 @@
   "name": "Sheaf",
   "version": "0.1.0",
   "description": "Save and categorize web pages in one keystroke.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvZAmMuWKJzwufOYFcCa3aG5UMCniS65oJcaE+uxw4EbSXyZl/qHpwWffcugnm5+l+l6QB469ntqTF/q6hFAawMM3bC14gVp2TQbszkN/G/SXvxkM42GacuwN/K50pDlsHBpcCJ+LjaCr1DgfRYq9ahpmRWhPrikpJHfFZT83T/Ggvfc6NBGnI/mLUK8NVb7SgSLSSLn8LFJ862GQSBaunBAw45dG7WWnuDT216BgxOSunSqMZEs8R0CQv1okYJKtFU+aEBmwnTQaLXl0c85WSx+ont+A36nsoVBFGBovAzPzEEBsM4ubQ9QnI6NUlSrwZHHYU0YVGzE5dwvcXfsKNQIDAQAB",
   "permissions": [
     "storage",
     "unlimitedStorage",
@@ -10,7 +11,8 @@
     "activeTab",
     "scripting",
     "alarms",
-    "downloads"
+    "downloads",
+    "identity"
   ],
   "host_permissions": [
     "http://*/*",
