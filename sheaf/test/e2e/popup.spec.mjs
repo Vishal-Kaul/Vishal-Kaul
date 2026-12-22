@@ -21,7 +21,9 @@ const openPopup = async (tabId, init) => {
   return p;
 };
 
-test("not-saved page shows title, domain, save button, hint and library link", async () => {
+const text = async (popup, sel) => (await popup.innerText(sel)).replace(/\s+/g, " ").trim();
+
+test("a page not saved yet: its name, where it lives, how it will be filed, one button, and the keys as keycaps", async () => {
   const { context, worker, serverUrl } = env;
   const page = await context.newPage();
   const url = `${serverUrl}/portfolio.html`;
@@ -30,13 +32,25 @@ test("not-saved page shows title, domain, save button, hint and library link", a
   assert.equal(await popup.innerText("#title"), await page.title());
   assert.equal(await popup.getAttribute("#title", "dir"), "auto"); // right-to-left titles read correctly
   assert.equal(await popup.innerText("#meta"), "127.0.0.1:" + new URL(serverUrl).port);
-  assert.equal(await popup.innerText("#primary-label"), "Save & close tab");
-  assert.equal(await popup.innerText("#hint"), "Alt+Shift+S");
+  assert.match(await text(popup, "#filed"), /^Files under (Portfolio|Blog|Product|Service|Other) · \S/);
+  assert.equal(await popup.locator("button").first().innerText(), "Save and close");
+  assert.equal(await popup.innerText("#primary"), "Save and close");
+  assert.equal(await text(popup, "#keys"), "or press Option / Alt + Shift + S");
+  assert.deepEqual(await popup.locator("#keys kbd").allInnerTexts(), ["Option / Alt", "Shift", "S"]);
   assert.equal(await popup.innerText("#library"), "Open library ↗");
   assert.equal(await popup.evaluate(() => document.body.getBoundingClientRect().width), 300);
+  assert.ok(await popup.evaluate(() => document.body.scrollWidth) <= 300, "nothing sticks out sideways");
+  // the keys sit on one line under the button, inside the popup
+  const [button, keys] = await Promise.all(["#primary", "#keys"].map((s) => popup.locator(s).boundingBox()));
+  assert.ok(keys.y >= button.y + button.height && keys.height <= 24, `keys line is ${keys.height}px high`);
+  // the filing shown is the one a save gives
+  await worker.evaluate(async (id) => self.__sheaf.saveActive({ tabId: id }), await tabIdFor(worker, url));
+  const saved = (await worker.evaluate(() => self.__sheaf.store.all())).find((r) => r.url === url);
+  assert.equal(await text(popup, "#filed"), `Files under ${saved.category} · ${saved.subcategory}`);
+  await worker.evaluate(async (k) => self.__sheaf.store.remove([k]), saved.key);
 });
 
-test("saved page shows Saved · 1 visit, singular, and a Close tab button", async () => {
+test("saved page shows Saved · 1 visit, singular, its category, and a Close tab button", async () => {
   const { context, worker, serverUrl } = env;
   const page = await context.newPage();
   const url = `${serverUrl}/blog.html`;
@@ -49,8 +63,10 @@ test("saved page shows Saved · 1 visit, singular, and a Close tab button", asyn
   }, url);
   let popup = await openPopup(tabId);
   assert.equal(await popup.innerText("#meta"), `127.0.0.1:${new URL(serverUrl).port} · Saved · 1 visit`);
-  assert.equal(await popup.innerText("#primary-label"), "Close tab");
-  assert.equal(await popup.locator("#hint").count(), 0);
+  assert.equal(await text(popup, "#filed"), "Filed under Blog · Design");
+  assert.equal(await popup.locator("#filed-dot").evaluate((n) => getComputedStyle(n).backgroundColor), "rgb(201, 138, 11)");
+  assert.equal(await popup.innerText("#primary"), "Close tab");
+  assert.equal(await popup.locator("#keys").isVisible(), false);
   await popup.close();
   await worker.evaluate(async (u) => {
     const all = await self.__sheaf.store.all();
@@ -61,7 +77,7 @@ test("saved page shows Saved · 1 visit, singular, and a Close tab button", asyn
   assert.match(await popup.innerText("#meta"), /· Saved · 3 visits$/);
 });
 
-test("unsaveable page shows message and only the library link", async () => {
+test("unsaveable page shows message, no save button and no keys, and still the library link", async () => {
   const { context, worker } = env;
   const page = await context.newPage();
   await page.goto("chrome://version");
@@ -69,6 +85,8 @@ test("unsaveable page shows message and only the library link", async () => {
   const popup = await openPopup(tabId);
   assert.equal(await popup.innerText("#meta"), "This page can’t be saved");
   assert.equal(await popup.locator("#primary").count(), 0);
+  assert.equal(await popup.locator("#keys").count(), 0);
+  assert.equal(await popup.locator("#filed").isVisible(), false);
   assert.equal(await popup.innerText("#library"), "Open library ↗");
 });
 
@@ -80,11 +98,11 @@ test("with no shortcut assigned the popup shows the built-in keys", async () => 
   const popup = await openPopup(await tabIdFor(worker, url), () => {
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "" }];
   });
-  assert.equal(await popup.innerText("#primary-label"), "Save & close tab");
-  assert.equal(await popup.innerText("#hint"), "Alt+Shift+S");
+  assert.equal(await popup.innerText("#primary"), "Save and close");
+  assert.deepEqual(await popup.locator("#keys kbd").allInnerTexts(), ["Option / Alt", "Shift", "S"]);
 });
 
-test("on a Mac the popup shows the keys as symbols; a changed key is shown as set", async () => {
+test("a Mac reads the same Option / Alt keycaps; a changed key is shown as set", async () => {
   const { context, worker, serverUrl } = env;
   const page = await context.newPage();
   const url = `${serverUrl}/portfolio.html?m9=mac`;
@@ -92,11 +110,26 @@ test("on a Mac the popup shows the keys as symbols; a changed key is shown as se
   const tabId = await tabIdFor(worker, url);
   let popup = await openPopup(tabId, () => {
     Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: "macOS" }) });
+    chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "⌥⇧S" }];
   });
-  assert.equal(await popup.innerText("#hint"), "⌥⇧S");
+  assert.deepEqual(await popup.locator("#keys kbd").allInnerTexts(), ["Option / Alt", "Shift", "S"]);
   await popup.close();
   popup = await openPopup(tabId, () => {
     chrome.commands.getAll = async () => [{ name: "save-and-close", shortcut: "Ctrl+Shift+Y" }];
   });
-  assert.equal(await popup.innerText("#hint"), "Ctrl+Shift+Y");
+  assert.equal(await text(popup, "#keys"), "or press Ctrl + Shift + Y");
+});
+
+test("the popup's button saves the page", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/portfolio.html?m9=press`;
+  await page.goto(url);
+  const popup = await openPopup(await tabIdFor(worker, url));
+  // the worker saves "the active tab": bring the page to the front the way the real popup has it
+  await page.bringToFront();
+  await popup.evaluate(() => document.getElementById("primary").click()).catch(() => {});
+  await popup.waitForEvent("close", { timeout: 5000 }).catch(() => {});
+  const all = await worker.evaluate(() => self.__sheaf.store.all());
+  assert.equal(all.filter((r) => r.url === url).length, 1);
 });

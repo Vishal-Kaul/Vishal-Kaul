@@ -2,7 +2,8 @@ import { createStore } from "../lib/store.js";
 import { savePage } from "../lib/save.js";
 import { onTabUrl, onTabRemoved, seedState } from "../lib/visits.js";
 import { newRecord } from "../lib/records.js";
-import { normalizeUrl } from "../lib/url-key.js";
+import { normalizeUrl, isSaveable } from "../lib/url-key.js";
+import { categorizeByRules } from "../lib/categorize.js";
 import { rekey } from "../lib/rekey.js";
 import { migrate } from "../lib/migrate.js";
 import { readPage } from "../content/read-page.js";
@@ -38,7 +39,7 @@ async function activeTab() {
   return tab || null;
 }
 
-function readSignals(tab) {
+function readSignals(tab, ms) {
   return readWithTimeout(async () => {
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -46,7 +47,7 @@ function readSignals(tab) {
       injectImmediately: true, // do not wait for a slow page to finish loading
     });
     return res?.result ?? null;
-  });
+  }, ms);
 }
 
 // `override` is a test-only seam: headless Playwright cannot press the extension
@@ -123,7 +124,12 @@ async function stateForActive(tabId) {
   const title = tab?.title || "";
   const key = normalizeUrl(url);
   const record = key ? await store.get(key) : null;
-  return record ? { saved: true, record, title, url } : { saved: false, title, url };
+  if (record) return { saved: true, record, title, url };
+  if (!isSaveable(url)) return { saved: false, title, url };
+  // How the page would be filed if it were saved now, by the same rules a save uses.
+  // A short wait only: the popup must not hang on a page that is slow to answer.
+  const signals = signalsFor(tab, await readSignals(tab, 400));
+  return { saved: false, title, url, filing: signals ? categorizeByRules(signals) : null };
 }
 
 function countVisit(tabId, url) {

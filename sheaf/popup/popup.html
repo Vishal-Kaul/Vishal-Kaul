@@ -16,11 +16,21 @@
       <path d="M8 0.5v15M0.5 8h15" stroke="var(--color-ink)"/>
     </svg>
     <span class="wordmark" id="product-name"></span>
+    <a id="library" href="#">Open library ↗</a>
   </header>
-  <div id="title" dir="auto"></div>
-  <div id="meta"></div>
-  <button id="primary" type="button" hidden><span id="primary-label"></span><span id="hint" hidden></span></button>
-  <div id="links"><a id="library" href="#">Open library ↗</a></div>
+  <section id="page">
+    <div id="title" dir="auto"></div>
+    <div id="meta"></div>
+    <div id="filed" hidden><span id="filed-dot" aria-hidden="true"></span><span id="filed-text"></span></div>
+  </section>
+  <section id="save" hidden>
+    <button id="primary" type="button"></button>
+    <p id="keys" hidden></p>
+  </section>
+  <footer id="google">
+    <span id="google-line" hidden><span id="google-dot" aria-hidden="true" hidden></span><span id="google-text" role="status"></span><span id="google-when" hidden><span class="sep"> · </span><time></time></span></span>
+    <span id="google-do"></span>
+  </footer>
 </main>
 <script type="module" src="popup.js"></script>
 </body>
