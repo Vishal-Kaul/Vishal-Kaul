@@ -17,7 +17,10 @@ export function createFakeGoogle({ now = () => Date.now(), email = "ada@example.
     silentAttempts: 0,
     calls: [], // every request that reached "Google": "GET /drive/v3/files", ...
     failures: [], // { status, times, match, body, retryAfter }: answers given instead of the real one
-    rowLimit: 0, // > 0: values:batchUpdate refuses to write below this row (a grid that does not grow)
+    rowLimit: 0, // > 0: a tab's grid has this many rows and values:batchUpdate refuses to write below it until rows are added
+    hang: false, // true: requests are never answered (they end only if the caller gives up)
+    silentHangs: false, // true: a silent sign-in never comes back
+    onRequest: null, // (call) => void, run as a request arrives: a person doing something at that very moment
     richCreate: true, // false: a create call that carries formatting is refused with 400
   };
   let seq = 0;
@@ -37,6 +40,7 @@ export function createFakeGoogle({ now = () => Date.now(), email = "ada@example.
       const silent = q.get("prompt") === "none";
       if (silent || !interactive) {
         state.silentAttempts++;
+        if (state.silentHangs) return new Promise(() => {});
         const hint = q.get("login_hint");
         // Proven on real Chrome: without the account named, Google answers interaction_required.
         if (!state.silentWorks || !state.account || !hint || hint !== state.account) return `${REDIRECT}#error=interaction_required`;
@@ -120,6 +124,8 @@ export function createFakeGoogle({ now = () => Date.now(), email = "ada@example.
     const path = decodeURIComponent(url.pathname);
     const call = `${method} ${path}`;
     state.calls.push(call);
+    if (state.hang) return new Promise((_, no) => { init.signal?.addEventListener("abort", () => no(new Error("aborted"))); });
+    if (state.onRequest) state.onRequest(call);
     if (!["www.googleapis.com", "sheets.googleapis.com"].includes(url.host)) throw new TypeError(`unexpected host ${url.host}`);
 
     const planned = state.failures.find((f) => f.times > 0 && (!f.match || call.includes(f.match)));
@@ -183,14 +189,24 @@ export function createFakeGoogle({ now = () => Date.now(), email = "ada@example.
       return at && file.tabs.has(at.title) ? { at, rows: file.tabs.get(at.title) } : null;
     };
     const cannot = (range) => problem(400, `Unable to parse range: ${range}`);
+    file.grid ??= {};
+    // rows in a tab's grid; 0 = it grows by itself
+    const gridRows = (title) => file.grid[title] ?? state.rowLimit;
 
     if (method === "GET" && rest === "") {
-      return reply(200, { spreadsheetId: file.id, sheets: [...file.tabs.keys()].map((title, i) => ({ properties: { title, sheetId: i, index: i } })) });
+      return reply(200, { spreadsheetId: file.id, sheets: [...file.tabs.keys()].map((title, i) => ({ properties: { title, sheetId: i, index: i, gridProperties: { rowCount: gridRows(title) || 1000, columnCount: 26 } } })) });
     }
     if (method === "POST" && rest === ":batchUpdate") {
       for (const r of body.requests || []) {
+        const grow = r.appendDimension;
+        if (grow) {
+          const title = [...file.tabs.keys()][grow.sheetId];
+          if (!title || grow.dimension !== "ROWS" || !(grow.length > 0)) return problem(400, "the fake only grows rows of a tab it has");
+          file.grid[title] = (gridRows(title) || 1000) + grow.length;
+          continue;
+        }
         const title = r.addSheet?.properties?.title;
-        if (!title) return problem(400, "the fake only knows addSheet");
+        if (!title) return problem(400, "the fake only knows addSheet and appendDimension");
         if (file.tabs.has(title)) return problem(400, `A sheet with the name "${title}" already exists.`);
         file.tabs.set(title, []);
       }
@@ -211,7 +227,8 @@ export function createFakeGoogle({ now = () => Date.now(), email = "ada@example.
       for (const d of body.data || []) {
         const t = tab(d.range);
         if (!t) return cannot(d.range);
-        if (state.rowLimit && t.at.row + d.values.length > state.rowLimit) return problem(400, `Range (${d.range}) exceeds grid limits. Max rows: ${state.rowLimit}`);
+        const limit = gridRows(t.at.title);
+        if (limit && t.at.row + d.values.length > limit) return problem(400, `Range (${d.range}) exceeds grid limits. Max rows: ${limit}`);
       }
       for (const d of body.data || []) { const t = tab(d.range); put(t.rows, t.at, d.values); }
       return reply(200, { spreadsheetId: file.id });

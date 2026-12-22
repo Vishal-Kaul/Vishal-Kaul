@@ -57,6 +57,18 @@ export class SyncError extends Error {
   }
 }
 
+// How long one request to Google, or one silent sign-in, may take before it is given up
+// and counted as "offline". Without a limit, one answer that never comes would hold up
+// every later sync for as long as the worker lives.
+export const REQUEST_TIMEOUT_MS = 30000;
+// run(signal) must resolve or reject; after `ms` the signal is aborted and this rejects.
+export function limited(run, ms = REQUEST_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => { ctl.abort(); no(new Error("timed out")); }, ms); });
+  return Promise.race([run(ctl.signal), late]).finally(() => clearTimeout(timer));
+}
+
 const TOKEN_KEY = "googleToken";
 // Renew when less than this is left, so a sync never starts with a token about to end.
 export const RENEW_BEFORE_MS = 5 * 60000;
@@ -80,7 +92,7 @@ export const realNet = () => ({
 //   session  chrome.storage.session: the token lives there and in memory, nowhere else
 //   net      { fetch, identity }, read at each call so a test can swap them
 //   write    runs a meta write; the worker passes its save queue
-export function createAuth({ store, session, net, now = Date.now, write = (fn) => fn() }) {
+export function createAuth({ store, session, net, now = Date.now, write = (fn) => fn(), timeoutMs = REQUEST_TIMEOUT_MS }) {
   let cached; // undefined: not read from the session yet; null: none
   let renewing = null;
   let trouble = null; // "offline" | "auth" | null: why the last getToken gave nothing
@@ -115,7 +127,7 @@ export function createAuth({ store, session, net, now = Date.now, write = (fn) =
       try {
         const email = (await store.getMeta()).syncEmail;
         if (!email) return null;
-        const token = await remember(await flow({ silent: true, hint: email }));
+        const token = await remember(await limited(() => flow({ silent: true, hint: email }), timeoutMs));
         trouble = null;
         return token;
       } catch (e) {
@@ -164,9 +176,12 @@ export function createAuth({ store, session, net, now = Date.now, write = (fn) =
       }
       let email;
       try {
-        const res = await net.fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", { headers: { Authorization: `Bearer ${got.token}` } });
+        const { res, text } = await limited(async (signal) => {
+          const res = await net.fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", { headers: { Authorization: `Bearer ${got.token}` }, signal });
+          return { res, text: await res.text() };
+        }, timeoutMs);
         if (!res.ok) return { ok: false, error: `Google answered ${res.status}` };
-        email = JSON.parse(await res.text()).user.emailAddress;
+        email = JSON.parse(text).user.emailAddress;
       } catch {
         return { ok: false, error: "offline" };
       }

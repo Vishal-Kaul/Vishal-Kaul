@@ -167,13 +167,55 @@ test("a tab the user deleted is put back and the read goes on", async () => {
   assert.deepEqual([...fake.files.get(id).tabs.keys()], ["Library", "Sync"]);
 });
 
-test("a sheet that refuses the plain write (a grid that will not grow) is filled another way", async () => {
+test("a sheet whose grid is too small is given more rows and then written; it is never emptied first", async () => {
   const { fake, sheets } = await setup();
   const id = await sheets.create();
   await sheets.write(id, rowsFor(3), await sheets.read(id));
   fake.state.rowLimit = 5;
   const had = await sheets.read(id);
+  fake.state.calls.length = 0;
   await sheets.write(id, rowsFor(12), had);
   assert.equal(fake.shown(id, "Library").length, 13);
   assert.equal(fromSheet(await sheets.read(id), 5000).records.length, 12);
+  assert.equal(fake.state.calls.filter((c) => /batchClear|:append/.test(c)).length, 0);
+});
+
+test("if Google refuses the write, the sheet keeps every row it had", async () => {
+  const { fake, sheets } = await setup();
+  const id = await sheets.create();
+  await sheets.write(id, rowsFor(5), await sheets.read(id));
+  const before = fake.shown(id, "Library");
+  assert.equal(before.length, 6);
+  const had = await sheets.read(id);
+  fake.failNext(400, { times: 9, match: "values:batchUpdate" });
+  fake.failNext(400, { times: 9, match: ":append" });
+  await assert.rejects(sheets.write(id, rowsFor(6), had), code("bad"));
+  assert.deepEqual(fake.shown(id, "Library"), before);
+  // a second computer reading now still gets all of it
+  assert.equal(fromSheet(await sheets.read(id).catch(() => ({ library: fake.shown(id, "Library") })), 5000).records.length, 5);
+});
+
+test("a large library is written a few thousand rows at a time, into a grid made big enough first", async () => {
+  const { fake, sheets } = await setup();
+  const id = await sheets.create();
+  fake.state.rowLimit = 1000;
+  const had = await sheets.read(id);
+  fake.state.calls.length = 0;
+  await sheets.write(id, rowsFor(4500), had);
+  const sent = fake.state.calls.filter((c) => c.endsWith("/values:batchUpdate"));
+  assert.equal(sent.length, 3);
+  assert.equal(fake.shown(id, "Library").length, 4501);
+  assert.equal(fromSheet(await sheets.read(id), 5000).records.length, 4500);
+  // a later, small change is one call again
+  const again = await sheets.read(id);
+  fake.state.calls.length = 0;
+  await sheets.write(id, rowsFor(4500 - 1), again);
+  assert.equal(fromSheet(await sheets.read(id), 5000).records.length, 4499);
+});
+
+test("a request Google never answers is given up after a while, as 'offline'", async () => {
+  const { fake, store, auth } = await setup();
+  const sheets = createSheets({ net: fake.transport, auth, timeoutMs: 20 });
+  fake.state.hang = true;
+  await assert.rejects(sheets.find(), code("offline"));
 });

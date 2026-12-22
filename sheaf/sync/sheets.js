@@ -1,7 +1,7 @@
 // The library's one Google Sheet: find it or make it, read every row, write every row.
 // A whole-sheet read and a whole-sheet write per sync is fine, because the merge gives
 // the same answer in whatever order devices read and write.
-import { SyncError } from "./google.js";
+import { SyncError, limited, REQUEST_TIMEOUT_MS } from "./google.js";
 import { LIBRARY_TAB, SYNC_TAB, LIBRARY_HEADER, SYNC_HEADER, sheetTitle, sameCells } from "../lib/sheet-rows.js";
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
@@ -10,6 +10,8 @@ const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 // until its next turn.
 export const RETRY_WAITS_MS = [1000, 4000];
 const MAX_RETRY_AFTER_MS = 20000;
+// Rows sent in one write request. A big library goes up in several requests of this size.
+export const WRITE_ROWS = 2000;
 // Site, Link, Category, Visits, Saved, Sync data
 const WIDTHS = [260, 320, 170, 70, 100, 120];
 
@@ -17,7 +19,7 @@ export const sheetUrl = (id) => (id ? `https://docs.google.com/spreadsheets/d/${
 const quote = (tab) => `'${tab.replace(/'/g, "''")}'`;
 const rateLimited = (status, text) => status === 429 || (status === 403 && /rateLimitExceeded|RATE_LIMIT_EXCEEDED|quotaExceeded/i.test(text));
 
-export function createSheets({ net, auth, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), title = sheetTitle() }) {
+export function createSheets({ net, auth, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), title = sheetTitle(), timeoutMs = REQUEST_TIMEOUT_MS }) {
   // One call to Google. Resolves with the parsed answer or throws a SyncError.
   //   sheet: the call names the library sheet, so 403 or 404 means that sheet is gone
   async function call(url, { method = "GET", body, sheet = false } = {}) {
@@ -29,12 +31,16 @@ export function createSheets({ net, auth, sleep = (ms) => new Promise((r) => set
       let res;
       let text;
       try {
-        res = await net.fetch(url, {
-          method,
-          headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-        });
-        text = await res.text();
+        const bearer = token;
+        ({ res, text } = await limited(async (signal) => {
+          const res = await net.fetch(url, {
+            method,
+            headers: { Authorization: `Bearer ${bearer}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+            signal,
+          });
+          return { res, text: await res.text() };
+        }, timeoutMs));
       } catch {
         throw new SyncError("offline");
       }
@@ -142,21 +148,48 @@ export function createSheets({ net, auth, sleep = (ms) => new Promise((r) => set
 
     // Makes the sheet hold `wanted` ({ library, sync } from toSheet). `had` is what read()
     // returned; a tab that already says the same is not sent. Returns how many tabs were written.
+    // Rows are only ever written over or added. Nothing is cleared until the new rows are
+    // in, so a write Google refuses leaves the sheet as it was.
     async write(id, wanted, had = {}) {
       const tabs = [[LIBRARY_TAB, wanted.library, had.library], [SYNC_TAB, wanted.sync, had.sync]].filter(([, want, was]) => !sameCells(was || [], want));
       if (!tabs.length) return 0;
-      try {
-        await call(`${SHEETS}/${id}/values:batchUpdate`, { method: "POST", sheet: true, body: { valueInputOption: "RAW", data: tabs.map(([tab, values]) => ({ range: `${quote(tab)}!A1`, values })) } });
-      } catch (e) {
-        if (e.code !== "bad") throw e;
-        // Refused as written (a grid that will not grow, for one): empty the tabs and add
-        // the rows at the end instead, which always makes room. An empty tab in between is
-        // harmless: a missing row never deletes anything.
-        await call(`${SHEETS}/${id}/values:batchClear`, { method: "POST", sheet: true, body: { ranges: tabs.map(([tab]) => quote(tab)) } });
-        for (const [tab, values] of tabs) {
-          await call(`${SHEETS}/${id}/values/${encodeURIComponent(`${quote(tab)}!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: "POST", sheet: true, body: { values } });
+      // A few thousand rows per request; a small library is one request for both tabs.
+      const requests = [[]];
+      let filled = 0;
+      for (const [tab, values] of tabs) {
+        for (let at = 0; at < values.length; at += WRITE_ROWS) {
+          const part = values.slice(at, at + WRITE_ROWS);
+          if (filled && filled + part.length > WRITE_ROWS) { requests.push([]); filled = 0; }
+          requests.at(-1).push({ range: `${quote(tab)}!A${at + 1}`, values: part });
+          filled += part.length;
         }
-        return tabs.length;
+      }
+      // Gives each tab at least as many rows as will be written to it.
+      const makeRoom = async () => {
+        const meta = await call(`${SHEETS}/${id}?fields=${encodeURIComponent("sheets.properties(sheetId,title,gridProperties.rowCount)")}`, { sheet: true });
+        const grow = [];
+        for (const [tab, values] of tabs) {
+          const p = (meta?.sheets || []).map((x) => x.properties).find((x) => x?.title === tab);
+          const short = p ? values.length - (p.gridProperties?.rowCount || 0) : 0;
+          if (short > 0) grow.push({ appendDimension: { sheetId: p.sheetId, dimension: "ROWS", length: short } });
+        }
+        if (grow.length) await call(`${SHEETS}/${id}:batchUpdate`, { method: "POST", sheet: true, body: { requests: grow } });
+      };
+      const send = (data) => call(`${SHEETS}/${id}/values:batchUpdate`, { method: "POST", sheet: true, body: { valueInputOption: "RAW", data } });
+      // A request that starts below the grid's last row is refused, so a write in several
+      // requests makes room first. A single request is tried as it is, and only if Google
+      // refuses it is the grid made bigger and the same request sent once more.
+      let roomy = requests.length > 1;
+      if (roomy) await makeRoom();
+      for (const data of requests) {
+        try {
+          await send(data);
+        } catch (e) {
+          if (e.code !== "bad" || roomy) throw e;
+          roomy = true;
+          await makeRoom();
+          await send(data);
+        }
       }
       // Rows below the new last row are left over from a longer sheet: clear them.
       const tails = tabs.filter(([, want, was]) => (was || []).length > want.length).map(([tab, want, was]) => `${quote(tab)}!${want.length + 1}:${was.length}`);
