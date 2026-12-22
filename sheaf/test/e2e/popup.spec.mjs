@@ -32,7 +32,7 @@ test("a page not saved yet: its name, where it lives, how it will be filed, one 
   assert.equal(await popup.innerText("#title"), await page.title());
   assert.equal(await popup.getAttribute("#title", "dir"), "auto"); // right-to-left titles read correctly
   assert.equal(await popup.innerText("#meta"), "127.0.0.1:" + new URL(serverUrl).port);
-  assert.match(await text(popup, "#filed"), /^Files under (Portfolio|Blog|Product|Service|Other) · \S/);
+  assert.match(await text(popup, "#filed"), /^Will be filed under (Portfolio|Blog|Product|Service|Other) · \S/);
   assert.equal(await popup.locator("button").first().innerText(), "Save and close");
   assert.equal(await popup.innerText("#primary"), "Save and close");
   assert.equal(await text(popup, "#keys"), "or press Option / Alt + Shift + S");
@@ -46,8 +46,46 @@ test("a page not saved yet: its name, where it lives, how it will be filed, one 
   // the filing shown is the one a save gives
   await worker.evaluate(async (id) => self.__sheaf.saveActive({ tabId: id }), await tabIdFor(worker, url));
   const saved = (await worker.evaluate(() => self.__sheaf.store.all())).find((r) => r.url === url);
-  assert.equal(await text(popup, "#filed"), `Files under ${saved.category} · ${saved.subcategory}`);
+  assert.equal(await text(popup, "#filed"), `Will be filed under ${saved.category} · ${saved.subcategory}`);
   await worker.evaluate(async (k) => self.__sheaf.store.remove([k]), saved.key);
+});
+
+test("a page that does not answer in time gets no category line, never a guess; the popup does not wait for it", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/blog.html?slow=1`;
+  await page.goto(url);
+  const tabId = await tabIdFor(worker, url);
+  // the page's main thread is busy: nothing can be read from it for a while
+  page.evaluate(() => { const end = Date.now() + 2500; while (Date.now() < end); }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 200));
+  const p = await context.newPage();
+  const t0 = Date.now();
+  await p.goto(`chrome-extension://${env.extensionId}/popup/popup.html?tab=${tabId}`);
+  await p.waitForSelector("[data-painted]");
+  assert.ok(Date.now() - t0 < 600, `the popup was up in ${Date.now() - t0} ms`);
+  assert.equal(await p.innerText("#primary"), "Save and close");
+  const button = await p.locator("#primary").boundingBox();
+  await p.waitForSelector("[data-ready]");
+  assert.equal(await text(p, "#filed"), "", "no category guessed from the title");
+  assert.equal(await p.locator("#filed-dot").isVisible(), false);
+  assert.deepEqual(await p.locator("#primary").boundingBox(), button, "nothing moved");
+  await p.close();
+  await page.close();
+});
+
+test("the popup's keycaps and dots are the size of the library's", async () => {
+  const { context, worker, serverUrl } = env;
+  const page = await context.newPage();
+  const url = `${serverUrl}/portfolio.html?m9=size`;
+  await page.goto(url);
+  const popup = await openPopup(await tabIdFor(worker, url));
+  const size = (sel) => popup.locator(sel).last().evaluate((n) => { const r = n.getBoundingClientRect(); return [r.width, r.height]; });
+  assert.deepEqual(await size("#keys kbd"), [20, 20]);
+  assert.deepEqual(await size("#filed-dot"), [6, 6]);
+  assert.deepEqual(await size("#google-connect").then((s) => s[1]), 28);
+  assert.deepEqual(await size("#primary"), [268, 40]);
+  await popup.close();
 });
 
 test("saved page shows Saved · 1 visit, singular, its category, and a Close tab button", async () => {

@@ -18,6 +18,7 @@ import { realNet } from "../sync/google.js";
 
 const store = createStore(chrome.storage.local);
 const STATE_KEY = "tabState";
+const FILING_READ_MS = 700; // how long the popup's category line waits for the page
 
 // One serial queue for every store mutation (saves and visit counting).
 let chain = Promise.resolve();
@@ -118,18 +119,29 @@ async function refreshIcon(tabId) {
 icon.setResolver(recordForTab);
 
 // `tabId` is a test/popup seam; normally the popup targets the active tab.
+const popupTab = (tabId) => (tabId == null ? activeTab() : chrome.tabs.get(tabId).catch(() => null));
+
+// Answers at once, from what Chrome and the library already know: the popup never
+// waits on the page itself.
 async function stateForActive(tabId) {
-  const tab = tabId == null ? await activeTab() : await chrome.tabs.get(tabId).catch(() => null);
+  const tab = await popupTab(tabId);
   const url = tab?.url || "";
   const title = tab?.title || "";
   const key = normalizeUrl(url);
   const record = key ? await store.get(key) : null;
   if (record) return { saved: true, record, title, url };
-  if (!isSaveable(url)) return { saved: false, title, url };
-  // How the page would be filed if it were saved now, by the same rules a save uses.
-  // A short wait only: the popup must not hang on a page that is slow to answer.
-  const signals = signalsFor(tab, await readSignals(tab, 400));
-  return { saved: false, title, url, filing: signals ? categorizeByRules(signals) : null };
+  return { saved: false, title, url };
+}
+
+// How the page would be filed if it were saved now, by the same rules a save uses.
+// Only from what the page itself says: when it does not answer in time there is no
+// answer (null), never a guess from the title that a save might then contradict.
+async function filingForActive(tabId, url) {
+  const tab = await popupTab(tabId);
+  if (!tab || !isSaveable(tab.url || "") || (url && tab.url !== url)) return null;
+  const read = await readSignals(tab, FILING_READ_MS);
+  const signals = read && signalsFor(tab, read);
+  return signals ? categorizeByRules(signals) : null;
 }
 
 function countVisit(tabId, url) {
@@ -288,6 +300,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.type === "state-for-active") {
     stateForActive(msg.tabId).then(sendResponse);
+    return true;
+  }
+  if (msg?.type === "filing-for-active") {
+    filingForActive(msg.tabId, msg.url).then(sendResponse, () => sendResponse(null));
     return true;
   }
   if (msg?.type === "open-library") {
